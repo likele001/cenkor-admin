@@ -180,6 +180,8 @@ const ICON_MAP: Record<string, string> = {
   'layout-dashboard': '📊',
   'users': '👥',
   'shield': '🛡️',
+  'activity': '📈',
+  'upload-cloud': '☁️',
   'bell': '🔔',
   'key': '🔑',
   'cog': '⚙️',

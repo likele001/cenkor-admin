@@ -190,7 +190,10 @@
       "workflow__mine": "Initiated by Me",
       "workflow__monitor": "Process Monitor",
       "workflow__settings": "Workflow Settings",
-      "workflow__todo": "My Todo"
+      "workflow__todo": "My Todo",
+      "cms__monitor": "Site Monitoring",
+      "cms__sensitive-words": "Sensitive Words",
+      "cms__delivery": "Publishing & Delivery"
     }
   },
   "common": {

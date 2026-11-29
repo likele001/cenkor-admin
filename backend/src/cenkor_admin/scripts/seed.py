@@ -112,6 +112,10 @@ DEFAULT_MENUS = [
     ("cms:site-plans", "cms", "建站方案", "sparkles", "/cms/site-plans", 58),
     ("cms:site", "cms", "站点配置", "settings", "/cms/site", 59),
     ("cms:url-rules", "cms", "URL 规则", "link", "/cms/url-rules", 61),
+    # 运维闭环：接口早已就位，2026-11-29 补前端入口，否则功能建好了也摸不到。
+    ("cms:monitor", "cms", "站点巡检", "activity", "/cms/monitor", 62),
+    ("cms:sensitive-words", "cms", "敏感词库", "shield", "/cms/sensitive-words", 63),
+    ("cms:delivery", "cms", "发布分发", "upload-cloud", "/cms/delivery", 64),
     # AI 内容中心：低频但必备的 AI 能力集中在此，避免散落各处点不到。
     # 高频三项（建模向导 / 内容工作台 / 能力配置）仍挂在「内容管理」组首。
     ("cms-ai-center", None, "AI 内容中心", "🧠", None, 40),

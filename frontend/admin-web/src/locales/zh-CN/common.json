@@ -190,7 +190,10 @@
       "workflow__mine": "我发起的",
       "workflow__monitor": "流程监控",
       "workflow__settings": "工作流设置",
-      "workflow__todo": "我的待办"
+      "workflow__todo": "我的待办",
+      "cms__monitor": "站点巡检",
+      "cms__sensitive-words": "敏感词库",
+      "cms__delivery": "发布分发"
     }
   },
   "common": {

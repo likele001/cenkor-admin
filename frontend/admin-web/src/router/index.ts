@@ -94,6 +94,10 @@ const routes: RouteRecordRaw[] = [
       { path: 'cms/sites', name: 'cms-sites', component: SitesView, meta: { permission: 'cms:site:read' } },
       { path: 'cms/site-plans', name: 'cms-site-plans', component: SitePlanView, meta: { permission: 'cms:site:read' } },
       { path: 'cms/url-rules', name: 'cms-url-rules', component: UrlRulesView, meta: { permission: 'cms:site:read' } },
+      // 运维闭环三页：巡检目标 / 敏感词库 / 发布分发。后端接口早已就位，此前无前端入口。
+      { path: 'cms/monitor', name: 'cms-monitor', component: () => import('@/views/cms/MonitorView.vue'), meta: { permission: 'cms:site:read' } },
+      { path: 'cms/sensitive-words', name: 'cms-sensitive-words', component: () => import('@/views/cms/SensitiveWordsView.vue'), meta: { permission: 'cms:site:read' } },
+      { path: 'cms/delivery', name: 'cms-delivery', component: () => import('@/views/cms/DeliveryView.vue'), meta: { permission: 'cms:site:read' } },
       // AI 交互面板：建模向导（内容类型权限）+ 内容工作台（条目权限）
       { path: 'cms/ai', name: 'cms-ai-home', component: AiHomeView, meta: { permission: 'cms:ai:read' } },
       { path: 'cms/ai-builder', name: 'cms-ai-builder', component: AiBuilderView, meta: { permission: 'cms:content_types:write' } },
