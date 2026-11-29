@@ -147,6 +147,7 @@ DEFAULT_MENUS = [
     # （早年在「菜单管理」里手工加的行），全新部署侧边栏看不到入口。
     # 2026-11-02 用「前端路由 × 生产库菜单 × 种子清单」三方对账后补齐。
     ("system:webhooks", "system", "事件推送", "⚡", "/system/webhooks", 90),
+    ("system:notification-channels", "system", "通知渠道", "bell", "/system/notification-channels", 91),
     ("system:redirects", "system", "URL重定向", "↪️", "/system/redirects", 90),
     ("system:comments", "system", "评论管理", "💬", "/system/comments", 90),
     ("system:forms", "system", "表单问卷", "📋", "/system/forms", 90),
