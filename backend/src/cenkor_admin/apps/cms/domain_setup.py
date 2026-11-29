@@ -390,10 +390,20 @@ def _nginx_conf(d: str, site_key: str, port: int, *, with_ssl: bool) -> str:
     charset utf-8;
     client_max_body_size 50m;
 
-    # 所有请求交给后端，由后端按 Host 解析站点（cms_sites.domain）后渲染。
-    # Host 头必须原样传下去，否则后端认不出是哪个站。
-    location / {{
+    # 接口 / 主题静态资源 / 表单 / 评论等路径：原样转后端，不能加页面前缀。
+    location /api/ {{
         proxy_pass http://127.0.0.1:{port};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 120s;
+    }}
+
+    # 页面：拼到 /api/v1/page 后交给后端按站点渲染（首页 / 也走这里）。
+    # 后端按 Host 解析站点（cms_sites.domain），Host 必须原样传下去。
+    location / {{
+        proxy_pass http://127.0.0.1:{port}/api/v1/page$uri$is_args$args;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;

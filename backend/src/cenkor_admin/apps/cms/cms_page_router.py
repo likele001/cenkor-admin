@@ -34,6 +34,7 @@ router = APIRouter()
 
 # 页面处理器清单：只挑 HTML 页面，JSON 接口（/site、/news、/products…）不在内。
 _PAGE_HANDLERS: tuple[tuple[str, str], ...] = (
+    ("/", "render_home"),
     ("/article/", "article_index"),
     ("/product/", "product_index"),
     ("/case/", "case_index"),

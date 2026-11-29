@@ -44,6 +44,7 @@ __all__ = [
 RENDER_TIMEOUT = 8.0
 
 KIND_TEMPLATE = {
+    "home": "list.html",
     "article": "detail.html",
     "product": "detail.html",
     "news": "detail.html",

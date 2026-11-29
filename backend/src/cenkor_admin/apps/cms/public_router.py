@@ -2058,6 +2058,69 @@ async def _serve_list_page(
     )
 
 
+async def render_home(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """站点首页（走主题 list.html，``is_home`` 由 canonical="/" 判定）。
+
+    与列表页的区别只有三点：
+    - canonical 固定为 "/"，render.py 据此把 ``is_home`` 置为真，主题才会出 Hero；
+    - 不参与分页跳转，固定取当前站点最新发布的若干条；
+    - 内容跨内容类型，首页展示全站最新动态，而不是只看 article。
+
+    站点由 Host 解析（``_resolve_site``），ORM 层已按当前站点自动过滤，
+    所以每个站点拿到的都是自己的内容。
+    """
+    base = str(request.base_url).rstrip("/")
+    site_id, site_name, site_desc = await _resolve_site(db, request)
+
+    conds: list[Any] = [
+        models.Entry.site_id == site_id,
+        models.Entry.status == "published",
+        models.Entry.deleted_at.is_(None),
+        or_(models.Entry.expire_at.is_(None), models.Entry.expire_at > datetime.now(tz=UTC)),
+    ]
+    rows = (
+        (
+            await db.execute(
+                select(models.Entry)
+                .where(*conds)
+                .order_by(
+                    models.Entry.sort.asc(),
+                    models.Entry.published_at.desc().nullslast(),
+                    models.Entry.id.desc(),
+                )
+                .limit(LIST_PER_PAGE)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    items = await _entry_cards(db, rows, base, await _type_key_map(db))
+    # 首页只展示一屏，不生成翻页链接：总条数就等于本屏条数，pagination 恒为 1 页。
+    pg = build_pagination(1, len(items), LIST_PER_PAGE, 5, base_path=None)
+    model = _list_model(
+        base=base,
+        site_name=site_name,
+        site_desc=site_desc,
+        title=site_name,
+        description=site_desc,
+        canonical=f"{base}/",
+        items=items,
+        pagination=pg,
+    )
+    # kind 改成 home：landing / corporate 主题靠它避免在 Hero 下面再重复一个列表标题；
+    # full_title 直接用站点名，否则默认会拼成「辰科 · 辰科」。
+    model["kind"] = "home"
+    model["full_title"] = site_name
+    return csp.html_response(
+        await render_page(model, site_id=site_id, base=base),
+        headers={"Cache-Control": "public, max-age=120"},
+    )
+
+
 @router.get("/article/", include_in_schema=False)
 async def article_index(
     request: Request,
