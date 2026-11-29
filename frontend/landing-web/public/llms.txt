@@ -6,7 +6,7 @@
 - 官网：https://admin.cenkor.cn/landing/
 - 文档中心：https://admin.cenkor.cn/landing/docs
 - 语言：zh-CN
-- 更新：2026-11-28
+- 更新：2026-11-29
 
 ## 官网页面
 
@@ -20,7 +20,7 @@
 
 ## 技术文档中心
 
-共 44 篇：
+共 45 篇：
 
 - [Cenkor Admin 系统更新日志](https://admin.cenkor.cn/landing/docs-content/CHANGELOG.md)
 - [AI 配置 · 后台可视化管理](https://admin.cenkor.cn/landing/docs-content/ai-settings.md)
@@ -35,6 +35,7 @@
 - [文档索引](https://admin.cenkor.cn/landing/docs-content/index.md)
 - [MCP 接入指南](https://admin.cenkor.cn/landing/docs-content/mcp.md)
 - [迁移事故复盘与历史（2026-08 ~ 2026-11）](https://admin.cenkor.cn/landing/docs-content/migrations.md)
+- [Cenkor Admin · 多站点域名与 Nginx 配置教程](https://admin.cenkor.cn/landing/docs-content/multi_site_domains.md)
 - [Cenkor Admin · 裸机部署（systemd + 宝塔反代）](https://admin.cenkor.cn/landing/docs-content/native_deploy.md)
 - [Cenkor Admin · 宝塔 Nginx 反代与伪静态配置说明](https://admin.cenkor.cn/landing/docs-content/nginx_proxy_rewrite.md)
 - [Cenkor Mosaic · 重定位方案](https://admin.cenkor.cn/landing/docs-content/relaunch-ai-cms.md)
