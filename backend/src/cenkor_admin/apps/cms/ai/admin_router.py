@@ -715,6 +715,34 @@ async def test_capability(
                 "model": r.model,
                 "revised_prompt": r.revised_prompt[:120],
             }
+        elif capability == "video":
+            # 视频是**异步任务**：一次生成 60~300 秒，测试接口绝不能等产物。
+            # 这里只做两件事——提交任务拿到 id，再查一次状态证明查询通道也通。
+            # 提交成功就说明模型 id、密钥、端点、参数全部正确；能不能出片是
+            # 服务商排队的事，不是配置问题。
+            task = await client.create_video_task(
+                "一个红色圆点在白色背景上缓缓放大",
+                ratio=str(ep.params.get("ratio") or "16:9"),
+                duration=int(ep.params.get("duration") or 5),
+                watermark=bool(ep.params.get("watermark", False)),
+                resolution=ep.params.get("resolution"),
+            )
+            if not task.task_id:
+                raise LLMError("视频任务提交后没有返回任务 id")
+            probe: dict[str, Any] = {"status": task.status, "task_id": task.task_id}
+            try:
+                snap = await client.query_video_task(task.task_id)
+                probe["query_status"] = snap.status
+            except Exception as exc:
+                # 查询失败不影响「提交成功」这个结论，但要如实带出去
+                probe["query_error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+            result = {
+                "task_id": task.task_id,
+                "status": task.status,
+                "model": task.model,
+                "note": "任务已提交（异步生成中，不是失败）",
+                **probe,
+            }
         elif capability == "rerank":
             # 用一对「该命中 / 不该命中」的样本测：只验证能不能调通看不出效果，
             # 看顺序才知道模型是不是真在判断语义。
