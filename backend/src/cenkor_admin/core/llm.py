@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import hashlib
 import json
 import mimetypes
@@ -286,11 +287,29 @@ class LLMClient:
                 return base[: -len(suffix)].rstrip("/")
         return base
 
+    @property
+    def audio_protocol(self) -> str:
+        """音频端点协议判定：native（DashScope 原生）| openai（兼容）。
+
+        订阅型 token-plan / DashScope 端点只认原生 services 路径（兼容路径
+        一律 400）；其余 OpenAI 兼容端点（如自建网关，内部自带原生协议
+        适配器）走标准 /audio/speech + /audio/transcriptions。按 host 特征
+        判定，与网关侧 is_qianwen_audio_channel 的口径一致。
+        """
+        base = self.base_url.lower()
+        markers = ("token-plan", "maas.aliyuncs", "qianwenaiapi", "dashscope")
+        return "native" if any(m in base for m in markers) else "openai"
+
     async def _get_native_client(self) -> httpx.AsyncClient:
         """原生端点连接池（base_url = native_base_url，密钥与主配置相同）。
 
         follow_redirects=True 是必须的：TTS 产物是 OSS 临时链接，下载时可能
         经历 30x 跳转；不开跳转会把一个能用的音频判成下载失败。
+
+        **不设默认 Content-Type**：JSON 请求由 `json=` 自动生成
+        application/json，multipart 由 `files=` 自动生成带 boundary 的
+        content-type；池级写死 json 类型会把 multipart 的 boundary 顶掉
+        （httpx 的 Request._prepare 对默认头走 setdefault，先入为主）。
         """
         if self._native_client is None or self._native_client.is_closed:
             async with self._lock:
@@ -301,7 +320,7 @@ class LLMClient:
                     self._native_client = httpx.AsyncClient(
                         base_url=self.native_base_url,
                         timeout=httpx.Timeout(max(self.timeout, 90.0), connect=15.0),
-                        headers={**headers, "Content-Type": "application/json"},
+                        headers=headers,
                         limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
                         follow_redirects=True,
                     )
@@ -1069,10 +1088,13 @@ class LLMClient:
         *,
         timeout: float | None = None,
         max_retries: int | None = None,
-    ) -> dict[str, Any]:
-        """原生 services 端点的 POST，复用 _post 的重试/退避语义。
+        files: dict[str, Any] | None = None,
+        expect: str = "json",
+    ) -> Any:
+        """原生/兼容音频端点的 POST，复用 _post 的重试/退避语义。
 
-        与 _post 的唯一差别是连接池（native_base_url）与路径前缀。错误码归类
+        与 _post 的差别：连接池（native_base_url）、可选 multipart（files）、
+        可选原始二进制响应（expect="raw" 返回 httpx.Response）。错误码归类
         保持一致：429/5xx 退避重试，400/404/422 归 LLMUnsupportedError（换模型
         或换套餐才有用，重试无意义），其余 4xx 归 LLMError。
         """
@@ -1085,7 +1107,17 @@ class LLMClient:
         last_exc: Exception | None = None
         for attempt in range(retries + 1):
             try:
-                resp = await http.post(path, json=payload, **req_kwargs)
+                if files is not None:
+                    # multipart：Content-Type 由 httpx 按 files= 自动生成（带
+                    # boundary），客户端池级不得写死，否则会顶掉它。
+                    resp = await http.post(
+                        path,
+                        data={k: v for k, v in payload.items() if not isinstance(v, (dict, list))},
+                        files=files,
+                        **req_kwargs,
+                    )
+                else:
+                    resp = await http.post(path, json=payload, **req_kwargs)
                 if resp.status_code in (429, 500, 502, 503, 504):
                     raise _RetryableError(f"HTTP {resp.status_code}: {resp.text[:200]}")
                 if resp.status_code >= 400:
@@ -1094,7 +1126,7 @@ class LLMClient:
                             f"HTTP {resp.status_code}: {resp.text[:500]}"
                         ) from None
                     raise LLMError(f"HTTP {resp.status_code}: {resp.text[:500]}")
-                return resp.json()
+                return resp if expect == "raw" else resp.json()
             except _RetryableError as exc:
                 last_exc = exc
                 if attempt >= retries:
@@ -1131,16 +1163,52 @@ class LLMClient:
     ) -> SpeechResult:
         """文本转语音（TTS），返回音频二进制 + 计量。
 
-        走 `POST /api/v1/services/audio/tts/SpeechSynthesizer`。响应里
-        `output.audio.url` 是 OSS **临时链接**（约 30 分钟过期），所以这里
-        立刻把它下载成 bytes 返回，绝不把 URL 当产物存库——存了也会很快失效。
+        按端点协议自动分发：
+        - DashScope/token-plan（native）：`POST /api/v1/services/audio/tts/
+          SpeechSynthesizer`，响应里 `output.audio.url` 是 OSS **临时链接**
+          （约 30 分钟过期），立刻下载成 bytes 返回，绝不把 URL 当产物存库。
+        - 其余 OpenAI 兼容端点（如自建网关）：`POST /audio/speech`，响应
+          本身就是音频流。
         """
         content = (text or "").strip()
         if not content:
             raise LLMError("speech 需要非空文本")
+        use_model = model or self.chat_model
+
+        if self.audio_protocol == "openai":
+            started = time.monotonic()
+            resp = await self._post_native(
+                "/audio/speech",
+                {
+                    "model": use_model,
+                    "input": content,
+                    "voice": voice,
+                    "response_format": audio_format,
+                },
+                timeout=timeout,
+                expect="raw",
+            )
+            audio = resp.content
+            if not audio:
+                raise LLMError("TTS 兼容端点返回空音频")
+            latency_ms = int((time.monotonic() - started) * 1000)
+            ct = str(resp.headers.get("content-type") or "").split(";")[0].strip()
+            logger.info(
+                "llm.speech", model=use_model, bytes=len(audio),
+                format=audio_format, latency_ms=latency_ms, protocol="openai",
+            )
+            return SpeechResult(
+                audio=audio,
+                format=audio_format,
+                content_type=ct or f"audio/{audio_format}",
+                model=use_model,
+                latency_ms=latency_ms,
+                usage=LLMUsage(),
+                raw={"protocol": "openai", "characters": len(content)},
+            )
 
         payload = {
-            "model": model or self.chat_model,
+            "model": use_model,
             "input": {
                 "text": content,
                 "voice": voice,
@@ -1180,7 +1248,7 @@ class LLMClient:
         ct = str(resp.headers.get("content-type") or "").split(";")[0].strip()
         logger.info(
             "llm.speech", model=payload["model"], bytes=len(audio),
-            format=audio_format, latency_ms=latency_ms,
+            format=audio_format, latency_ms=latency_ms, protocol="native",
         )
         return SpeechResult(
             audio=audio,
@@ -1204,10 +1272,49 @@ class LLMClient:
     ) -> TranscribeResult:
         """语音识别（ASR），返回转写文本 + 词级时间戳 + 计量。
 
-        走 `POST /api/v1/services/aigc/multimodal-generation/generation`。
-        音频以 data URI 形式放进 messages.content；`audio` 既可传二进制，也可
-        传已经准备好的 data URI / http URL（直接透传，不重复编码）。
+        按端点协议自动分发：
+        - DashScope/token-plan（native）：`POST /api/v1/services/aigc/
+          multimodal-generation/generation`，音频以 data URI 放进 messages。
+        - 其余 OpenAI 兼容端点（如自建网关）：`POST /audio/transcriptions`
+          multipart 上传。
+
+        `audio` 既可传二进制，也可传已备好的 data URI / http URL（原生路径
+        直接透传；兼容路径会先把 URL 拉下来再上传）。
         """
+        use_model = model or self.chat_model
+        started = time.monotonic()
+
+        if self.audio_protocol == "openai":
+            audio_bytes, filename = _resolve_audio_bytes(audio, audio_format)
+            files = {"file": (filename, audio_bytes, _mime_for(filename, audio_format))}
+            form: dict[str, Any] = {"model": use_model}
+            if language and not isinstance(language, list):
+                form["language"] = str(language)
+            data = await self._post_native(
+                "/audio/transcriptions",
+                form,
+                files=files,
+                timeout=timeout,
+            )
+            latency_ms = int((time.monotonic() - started) * 1000)
+            text_out = _extract_transcript_text(data)
+            if not text_out:
+                raise LLMError(f"ASR 响应缺少转写文本：{str(data)[:300]}")
+            words = _extract_transcript_words(data)
+            usage = LLMUsage()
+            logger.info(
+                "llm.transcribe", model=use_model, chars=len(text_out),
+                words=len(words), latency_ms=latency_ms, protocol="openai",
+            )
+            return TranscribeResult(
+                text=text_out,
+                words=words,
+                model=use_model,
+                latency_ms=latency_ms,
+                usage=usage,
+                raw=data if isinstance(data, dict) else {"raw": str(data)[:500]},
+            )
+
         data_uri = _to_audio_data_uri(audio, audio_format)
         parameters: dict[str, Any] = {"format": audio_format}
         if language:
@@ -1215,7 +1322,7 @@ class LLMClient:
                 language if isinstance(language, list) else [language]
             )
         payload = {
-            "model": model or self.chat_model,
+            "model": use_model,
             "input": {
                 "messages": [
                     {
@@ -1228,7 +1335,6 @@ class LLMClient:
             },
             "parameters": parameters,
         }
-        started = time.monotonic()
         data = await self._post_native(
             "/api/v1/services/aigc/multimodal-generation/generation",
             payload,
@@ -1261,6 +1367,7 @@ class LLMClient:
         logger.info(
             "llm.transcribe", model=payload["model"], chars=len(text_out),
             words=len(words), duration=duration, latency_ms=latency_ms,
+            protocol="native",
         )
         return TranscribeResult(
             text=text_out,
@@ -1271,6 +1378,95 @@ class LLMClient:
             usage=usage,
             raw={k: v for k, v in data.items() if k != "output"},
         )
+
+
+def _mime_for(filename: str, fallback_format: str) -> str:
+    return mimetypes.guess_type(filename)[0] or f"audio/{fallback_format}"
+
+
+def _resolve_audio_bytes(audio: bytes | str, audio_format: str) -> tuple[bytes, str]:
+    """把音频引用取成 (bytes, 文件名)，供 multipart 上传。"""
+    if isinstance(audio, (bytes, bytearray)):
+        b = bytes(audio)
+        if not b:
+            raise LLMError("transcribe 收到空音频")
+        return b, f"audio.{audio_format}"
+
+    text = (audio or "").strip()
+    if not text:
+        raise LLMError("transcribe 需要音频内容或引用")
+    if text.startswith("data:"):
+        header, _, b64 = text.partition(",")
+        try:
+            raw = base64.b64decode(b64)
+        except (binascii.Error, ValueError) as exc:
+            raise LLMError(f"data URI 解码失败：{exc}") from None
+        ext = audio_format
+        if "audio/" in header:
+            guessed = header.split("audio/", 1)[1].split(";", 1)[0].strip()
+            ext = guessed or audio_format
+        return raw, f"audio.{ext}"
+    if text.startswith(("http://", "https://")):
+        with httpx.Client(timeout=90.0, follow_redirects=True) as client:
+            resp = client.get(text)
+        if resp.status_code >= 400 or not resp.content:
+            raise LLMError(f"音频下载失败 HTTP {resp.status_code}：{text[:150]}")
+        name = Path(text.split("?", 1)[0]).name or f"audio.{audio_format}"
+        return resp.content, name
+    path = Path(text)
+    if not path.is_file():
+        raise LLMError(f"音频既不是 URL 也不存在于本地：{text[:120]}")
+    return path.read_bytes(), path.name
+
+
+def _extract_transcript_text(data: Any) -> str:
+    """OpenAI 兼容转写响应的文本提取，兼容纯文本与 verbose_json。"""
+    if isinstance(data, str):
+        return data.strip()
+    if not isinstance(data, dict):
+        return ""
+    for key in ("text", "transcript"):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    segments = data.get("segments")
+    if isinstance(segments, list):
+        parts = [str(s.get("text") or "") for s in segments if isinstance(s, dict)]
+        return "".join(parts).strip()
+    return ""
+
+
+def _extract_transcript_words(data: Any) -> list[TranscribeWord]:
+    """从 verbose_json 的 words/segments 里提词级时间戳（秒 → 毫秒）。"""
+    words: list[TranscribeWord] = []
+    if not isinstance(data, dict):
+        return words
+    raw_words = data.get("words")
+    if isinstance(raw_words, list):
+        for w in raw_words:
+            if not isinstance(w, dict):
+                continue
+            words.append(
+                TranscribeWord(
+                    text=str(w.get("word") or w.get("text") or ""),
+                    begin_time=int(float(w.get("start") or w.get("begin_time") or 0) * 1000),
+                    end_time=int(float(w.get("end") or w.get("end_time") or 0) * 1000),
+                )
+            )
+        return words
+    segments = data.get("segments")
+    if isinstance(segments, list):
+        for seg in segments:
+            if not isinstance(seg, dict):
+                continue
+            words.append(
+                TranscribeWord(
+                    text=str(seg.get("text") or ""),
+                    begin_time=int(float(seg.get("start") or 0) * 1000),
+                    end_time=int(float(seg.get("end") or 0) * 1000),
+                )
+            )
+    return words
 
 
 def _to_audio_data_uri(audio: bytes | str, audio_format: str) -> str:
