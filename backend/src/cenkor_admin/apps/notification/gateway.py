@@ -55,6 +55,9 @@ WEBHOOK_KINDS = frozenset(
 )
 KNOWN_KINDS = WEBHOOK_KINDS | {"wecom_app", "email", "sms"}
 
+# 没配任何外部渠道时也要保证「被看见」的事件：兜底站内信给超管
+CRITICAL_EVENTS = frozenset({"monitor.incident", "publish.failed"})
+
 _WECOM_TOKEN: dict[str, tuple[str, float]] = {}
 _WECOM_TOKEN_TTL = 7000.0
 
@@ -153,6 +156,28 @@ async def send(
     ]
     if rows:
         db.add_all(rows)
+    elif event in CRITICAL_EVENTS and not user_ids:
+        # 一条外部渠道都没配时，关键运维事件会被静默丢弃 —— 告警的意义就是
+        # 「被看见」。兜底给每位超管写一条站内信，顶栏铃铛至少会亮。
+        # 只对关键事件兜底：entry.published 这类高频事件不该刷超管的铃铛。
+        from cenkor_admin.apps.auth import models as auth_models
+        from cenkor_admin.apps.notification.service import create_notification
+
+        admins = (
+            await db.execute(
+                select(auth_models.User.id).where(auth_models.User.is_superuser.is_(True))
+            )
+        ).scalars().all()
+        for uid in admins:
+            await create_notification(
+                db,
+                user_id=uid,
+                type="system",
+                title=title,
+                body=body,
+                link=link,
+                payload=payload,
+            )
     await db.commit()
     return [r.id for r in rows]
 
