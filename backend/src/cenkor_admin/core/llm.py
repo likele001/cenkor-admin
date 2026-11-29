@@ -215,6 +215,10 @@ class LLMClient:
 
         self._client: httpx.AsyncClient | None = None
         self._embed_client: httpx.AsyncClient | None = None
+        # 原生（非 OpenAI 兼容）端点连接池：token-plan 的 TTS/ASR 走
+        # /api/v1/services/... 而非 /compatible-mode/v1/...，base_url 不同，
+        # 必须独立建池，不能复用 chat 的 client。
+        self._native_client: httpx.AsyncClient | None = None
         self._lock = asyncio.Lock()
         # embedding 维度缓存：不同模型维度不同，首次调用后记录
         self.detected_dim: int | None = None
@@ -267,6 +271,42 @@ class LLMClient:
                     )
         return self._embed_client
 
+    @property
+    def native_base_url(self) -> str:
+        """原生（DashScope 风格）端点根。
+
+        token-plan 的 base_url 配的是 `.../compatible-mode/v1`（给 chat 用的
+        OpenAI 兼容前缀），而 TTS/ASR 走 `.../api/v1/services/...`，两者不共享
+        前缀。这里把 `/compatible-mode/v1` 尾巴剥掉，得到纯 host 根，供原生
+        路径拼接。没有该后缀时原样返回（标准 DashScope 部署直接就是根）。
+        """
+        base = self.base_url
+        for suffix in ("/compatible-mode/v1", "/compatible-mode"):
+            if base.endswith(suffix):
+                return base[: -len(suffix)].rstrip("/")
+        return base
+
+    async def _get_native_client(self) -> httpx.AsyncClient:
+        """原生端点连接池（base_url = native_base_url，密钥与主配置相同）。
+
+        follow_redirects=True 是必须的：TTS 产物是 OSS 临时链接，下载时可能
+        经历 30x 跳转；不开跳转会把一个能用的音频判成下载失败。
+        """
+        if self._native_client is None or self._native_client.is_closed:
+            async with self._lock:
+                if self._native_client is None or self._native_client.is_closed:
+                    headers: dict[str, str] = dict(self.extra_headers.items())
+                    if self._api_key:
+                        headers["Authorization"] = f"Bearer {self._api_key}"
+                    self._native_client = httpx.AsyncClient(
+                        base_url=self.native_base_url,
+                        timeout=httpx.Timeout(max(self.timeout, 90.0), connect=15.0),
+                        headers={**headers, "Content-Type": "application/json"},
+                        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+                        follow_redirects=True,
+                    )
+        return self._native_client
+
     async def aclose(self) -> None:
         if self._client is not None and not self._client.is_closed:
             await self._client.aclose()
@@ -274,6 +314,9 @@ class LLMClient:
         if self._embed_client is not None and not self._embed_client.is_closed:
             await self._embed_client.aclose()
         self._embed_client = None
+        if self._native_client is not None and not self._native_client.is_closed:
+            await self._native_client.aclose()
+        self._native_client = None
 
     def _ensure_ready(self) -> None:
         if not self.configured:
@@ -1011,6 +1054,291 @@ class LLMClient:
             raise LLMError(f"下载到的文件为空：{url[:150]}")
         logger.info("llm.video.downloaded", bytes=total, path=str(path))
         return total
+
+    # ---------------- 语音（DashScope 原生协议） ----------------
+    #
+    # 为什么不走 OpenAI 兼容的 /audio/speech、/audio/transcriptions：
+    # 订阅型 token-plan 端点**只认**原生 services 路径，兼容路径一律 400
+    # （url error / 空体）。而标准 dashscope host 又不认订阅的 sk-sp- key（401）。
+    # 结论：TTS/ASR 必须用「provider 的订阅 host + 原生路径」这一组合。
+
+    async def _post_native(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> dict[str, Any]:
+        """原生 services 端点的 POST，复用 _post 的重试/退避语义。
+
+        与 _post 的唯一差别是连接池（native_base_url）与路径前缀。错误码归类
+        保持一致：429/5xx 退避重试，400/404/422 归 LLMUnsupportedError（换模型
+        或换套餐才有用，重试无意义），其余 4xx 归 LLMError。
+        """
+        self._ensure_ready()
+        http = await self._get_native_client()
+        retries = self.max_retries if max_retries is None else max(0, max_retries)
+        req_kwargs: dict[str, Any] = (
+            {} if timeout is None else {"timeout": httpx.Timeout(timeout, connect=15.0)}
+        )
+        last_exc: Exception | None = None
+        for attempt in range(retries + 1):
+            try:
+                resp = await http.post(path, json=payload, **req_kwargs)
+                if resp.status_code in (429, 500, 502, 503, 504):
+                    raise _RetryableError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+                if resp.status_code >= 400:
+                    if resp.status_code in (400, 404, 422):
+                        raise LLMUnsupportedError(
+                            f"HTTP {resp.status_code}: {resp.text[:500]}"
+                        ) from None
+                    raise LLMError(f"HTTP {resp.status_code}: {resp.text[:500]}")
+                return resp.json()
+            except _RetryableError as exc:
+                last_exc = exc
+                if attempt >= retries:
+                    break
+                backoff = min(2**attempt * 1.0, 8.0)
+                logger.warning(
+                    "llm.native_retry", attempt=attempt + 1, wait=backoff,
+                    error=self._exc_text(exc),
+                )
+                await asyncio.sleep(backoff)
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                if attempt >= retries:
+                    break
+                backoff = min(2**attempt * 1.0, 8.0)
+                logger.warning(
+                    "llm.native_network_retry", attempt=attempt + 1,
+                    error=self._exc_text(exc),
+                )
+                await asyncio.sleep(backoff)
+
+        detail = self._exc_text(last_exc) if last_exc is not None else "未知错误"
+        raise LLMError(f"语音调用失败（已重试 {retries} 次）：{detail}")
+
+    async def speech(
+        self,
+        text: str,
+        *,
+        model: str | None = None,
+        voice: str = "longanhuan_v3.6",
+        audio_format: str = "mp3",
+        sample_rate: int = 22050,
+        timeout: float | None = 90.0,
+    ) -> SpeechResult:
+        """文本转语音（TTS），返回音频二进制 + 计量。
+
+        走 `POST /api/v1/services/audio/tts/SpeechSynthesizer`。响应里
+        `output.audio.url` 是 OSS **临时链接**（约 30 分钟过期），所以这里
+        立刻把它下载成 bytes 返回，绝不把 URL 当产物存库——存了也会很快失效。
+        """
+        content = (text or "").strip()
+        if not content:
+            raise LLMError("speech 需要非空文本")
+
+        payload = {
+            "model": model or self.chat_model,
+            "input": {
+                "text": content,
+                "voice": voice,
+                "format": audio_format,
+                "sample_rate": sample_rate,
+            },
+        }
+        started = time.monotonic()
+        data = await self._post_native(
+            "/api/v1/services/audio/tts/SpeechSynthesizer", payload, timeout=timeout
+        )
+        audio_meta = (data.get("output") or {}).get("audio") or {}
+        url = str(audio_meta.get("url") or "")
+        if not url:
+            raise LLMError(f"TTS 响应缺少 output.audio.url：{str(data)[:300]}")
+
+        # 下载 OSS 签名临时链接。**必须用不带 Authorization 头的干净客户端**：
+        # 签名 URL 自带鉴权（Expires+Signature），再叠加 Bearer 头会被 OSS 判为
+        # 冲突直接 403。链接约 30 分钟过期，拿到就得立刻下载。
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(timeout or 90.0, connect=15.0), follow_redirects=True
+        ) as dl:
+            resp = await dl.get(url)
+        if resp.status_code >= 400 or not resp.content:
+            raise LLMError(
+                f"TTS 音频下载失败 HTTP {resp.status_code}：{url[:150]}"
+            )
+        audio = resp.content
+        latency_ms = int((time.monotonic() - started) * 1000)
+
+        u = data.get("usage") or {}
+        usage = LLMUsage(
+            tokens_in=int(u.get("input_tokens") or 0),
+            tokens_out=int(u.get("output_tokens") or 0),
+            total_tokens=int(u.get("total_tokens") or 0),
+        )
+        ct = str(resp.headers.get("content-type") or "").split(";")[0].strip()
+        logger.info(
+            "llm.speech", model=payload["model"], bytes=len(audio),
+            format=audio_format, latency_ms=latency_ms,
+        )
+        return SpeechResult(
+            audio=audio,
+            format=audio_format,
+            content_type=ct or f"audio/{audio_format}",
+            expires_at=int(audio_meta.get("expires_at") or 0),
+            model=str(data.get("model") or payload["model"]),
+            latency_ms=latency_ms,
+            usage=usage,
+            raw={k: v for k, v in data.items() if k != "output"},
+        )
+
+    async def transcribe(
+        self,
+        audio: bytes | str,
+        *,
+        model: str | None = None,
+        audio_format: str = "mp3",
+        language: str | None = "zh",
+        timeout: float | None = 120.0,
+    ) -> TranscribeResult:
+        """语音识别（ASR），返回转写文本 + 词级时间戳 + 计量。
+
+        走 `POST /api/v1/services/aigc/multimodal-generation/generation`。
+        音频以 data URI 形式放进 messages.content；`audio` 既可传二进制，也可
+        传已经准备好的 data URI / http URL（直接透传，不重复编码）。
+        """
+        data_uri = _to_audio_data_uri(audio, audio_format)
+        parameters: dict[str, Any] = {"format": audio_format}
+        if language:
+            parameters["language_hints"] = (
+                language if isinstance(language, list) else [language]
+            )
+        payload = {
+            "model": model or self.chat_model,
+            "input": {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "input_audio", "input_audio": {"data": data_uri}}
+                        ],
+                    }
+                ]
+            },
+            "parameters": parameters,
+        }
+        started = time.monotonic()
+        data = await self._post_native(
+            "/api/v1/services/aigc/multimodal-generation/generation",
+            payload,
+            timeout=timeout,
+        )
+        latency_ms = int((time.monotonic() - started) * 1000)
+
+        out = data.get("output") if isinstance(data.get("output"), dict) else {}
+        text_out = str(out.get("text") or data.get("text") or "")
+        sentence = out.get("sentence") if isinstance(out.get("sentence"), dict) else {}
+        words: list[TranscribeWord] = []
+        for w in sentence.get("words") or []:
+            if not isinstance(w, dict):
+                continue
+            words.append(
+                TranscribeWord(
+                    text=str(w.get("text") or ""),
+                    begin_time=int(w.get("begin_time") or 0),
+                    end_time=int(w.get("end_time") or 0),
+                    punctuation=str(w.get("punctuation") or ""),
+                )
+            )
+        if not text_out and not words:
+            raise LLMError(f"ASR 响应缺少转写文本：{str(data)[:300]}")
+
+        u = data.get("usage") or {}
+        # ASR 按音频时长（秒）计费，字段是 usage.duration；没有 token 概念。
+        duration = float(u.get("duration") or 0)
+        usage = LLMUsage()
+        logger.info(
+            "llm.transcribe", model=payload["model"], chars=len(text_out),
+            words=len(words), duration=duration, latency_ms=latency_ms,
+        )
+        return TranscribeResult(
+            text=text_out,
+            words=words,
+            duration=duration,
+            model=str(data.get("model") or payload["model"]),
+            latency_ms=latency_ms,
+            usage=usage,
+            raw={k: v for k, v in data.items() if k != "output"},
+        )
+
+
+def _to_audio_data_uri(audio: bytes | str, audio_format: str) -> str:
+    """把音频引用归一成 data URI。
+
+    - bytes：直接 base64 编码
+    - str 且已是 data: URI 或 http(s) URL：原样透传（服务端支持远程 URL）
+    - str 本地路径：读出来编码
+    """
+    if isinstance(audio, (bytes, bytearray)):
+        b = bytes(audio)
+        if not b:
+            raise LLMError("transcribe 收到空音频")
+        return f"data:audio/{audio_format};base64,{base64.b64encode(b).decode('ascii')}"
+
+    text = (audio or "").strip()
+    if not text:
+        raise LLMError("transcribe 需要音频内容或引用")
+    if text.startswith(("http://", "https://", "data:")):
+        return text
+    path = Path(text)
+    if not path.is_file():
+        raise LLMError(f"音频既不是 URL 也不存在于本地：{text[:120]}")
+    mime = mimetypes.guess_type(path.name)[0] or f"audio/{audio_format}"
+    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f"data:{mime};base64,{encoded}"
+
+
+@dataclass(slots=True)
+class TranscribeWord:
+    """ASR 词级时间戳单元。begin/end 单位毫秒。"""
+
+    text: str = ""
+    begin_time: int = 0
+    end_time: int = 0
+    punctuation: str = ""
+
+
+@dataclass
+class TranscribeResult:
+    """语音识别结果。duration 是音频秒数（计费依据，非 token）。"""
+
+    text: str = ""
+    words: list[TranscribeWord] = field(default_factory=list)
+    duration: float = 0.0
+    model: str = ""
+    latency_ms: int = 0
+    usage: LLMUsage = field(default_factory=LLMUsage)
+    raw: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class SpeechResult:
+    """语音合成结果。audio 是音频二进制（已从临时 URL 下载）。"""
+
+    audio: bytes = b""
+    format: str = "mp3"
+    content_type: str = "audio/mpeg"
+    # 服务商产物链接的过期时间戳（秒）。仅作记录——audio 已落地，不依赖它。
+    expires_at: int = 0
+    model: str = ""
+    latency_ms: int = 0
+    usage: LLMUsage = field(default_factory=LLMUsage)
+    raw: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def empty(self) -> bool:
+        return not self.audio
 
 
 @dataclass

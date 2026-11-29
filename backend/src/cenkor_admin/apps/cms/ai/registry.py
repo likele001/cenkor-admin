@@ -55,8 +55,8 @@ CAPABILITIES: tuple[CapabilitySpec, ...] = (
     CapabilitySpec("image", "图片生成", "封面图、配图、示意图"),
     CapabilitySpec("video", "视频生成", "文生视频、图生视频（异步任务，分钟级）"),
     CapabilitySpec("rerank", "重排序", "检索结果精排，提升召回质量"),
-    CapabilitySpec("asr", "语音识别", "音视频转文字", wired=False),
-    CapabilitySpec("tts", "语音合成", "文案转语音", wired=False),
+    CapabilitySpec("asr", "语音识别", "音视频转文字"),
+    CapabilitySpec("tts", "语音合成", "文案转语音"),
 )
 
 CAPABILITY_KEYS: tuple[str, ...] = tuple(c.key for c in CAPABILITIES)
@@ -119,7 +119,13 @@ PARAM_SPECS: dict[str, dict[str, ParamSpec]] = {
     # 留个 top_n 只会让人以为「限定返回 3 条」，而它在这个场景下不成立。
     "rerank": {},
     "asr": {"language": ParamSpec("str")},
-    "tts": {"speed": ParamSpec("float", 0.25, 4.0)},
+    # tts 参数与原生 SpeechSynthesizer 对齐：音色/格式/采样率。
+    "tts": {
+        "voice": ParamSpec("str"),
+        "format": ParamSpec("str", enum=("mp3", "wav", "pcm")),
+        "sample_rate": ParamSpec("int", 8000, 48000),
+        "speed": ParamSpec("float", 0.25, 4.0),
+    },
 }
 
 
