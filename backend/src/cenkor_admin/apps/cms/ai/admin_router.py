@@ -46,6 +46,11 @@ _RERANK_PROBE: tuple[str, ...] = (
     "今天天气晴朗，适合户外活动",
 )
 
+# 语音测试用的探针文案。选一句短、含数字、不易被模型「纠错改写」的话：
+# 测的是通道通不通 + 转写能不能对上，不是识别精度。数字保留是为了让
+# 结果里能看出「确实转的是这段音频」而不是别的。
+_TTS_PROBE = "语音功能连通性测试，编号一二三。"
+
 router = APIRouter(tags=["cms-ai-admin"])
 
 _READ = Depends(require_permission("cms:ai:read"))
@@ -721,6 +726,64 @@ async def test_capability(
                 "order": r.order(),
                 "scores": [round(it.score, 4) for it in r.items],
                 "model": r.model,
+            }
+        elif capability == "tts":
+            # 合成 → 立刻校验「拿到了非空音频」，不把临时 URL 当结论。
+            # 注：speech() 内部已把 OSS 链接下载成 bytes，所以有 byte_size
+            # 就证明整条链路（请求 + 产物取回）是通的。
+            speech = await client.speech(
+                _TTS_PROBE,
+                voice=str(ep.params.get("voice") or "longanhuan_v3.6"),
+                audio_format=str(ep.params.get("format") or "mp3"),
+                sample_rate=int(ep.params.get("sample_rate") or 22050),
+            )
+            if speech.empty:
+                raise LLMError("语音合成返回空音频")
+            result = {
+                "bytes": len(speech.audio),
+                "content_type": speech.content_type,
+                "model": speech.model,
+                "usage": speech.usage.as_dict(),
+            }
+        elif capability == "asr":
+            # 先 TTS 造一段音频再用 ASR 转写：自给自足，不依赖外部素材，
+            # 而且能顺手证明两个方向都通。TTS 不可用时才降级为纯报错。
+            from cenkor_admin.core.llm import LLMClient as _Client
+
+            tts_ep = reg.endpoint("tts")
+            if tts_ep is None:
+                raise LLMError("语音识别自测需要语音合成能力配合，请先绑定 tts")
+            tts_client = _Client(
+                base_url=tts_ep.base_url,
+                api_key=tts_ep.api_key,
+                chat_model=tts_ep.model,
+                embed_model="",
+                provider=tts_ep.kind or "openai",
+                timeout=min(tts_ep.timeout, 30.0),
+                max_retries=0,
+                extra_headers=tts_ep.extra_headers,
+            )
+            try:
+                speech = await tts_client.speech(
+                    _TTS_PROBE,
+                    voice=str(tts_ep.params.get("voice") or "longanhuan_v3.6"),
+                    audio_format=str(tts_ep.params.get("format") or "mp3"),
+                )
+            finally:
+                await tts_client.aclose()
+            if speech.empty:
+                raise LLMError("自测音频生成失败（TTS 返回空）")
+            tr = await client.transcribe(
+                speech.audio,
+                audio_format=str(ep.params.get("format") or "mp3"),
+                language=ep.params.get("language") or "zh",
+            )
+            result = {
+                "text": tr.text[:200],
+                "words": len(tr.words),
+                "duration": tr.duration,
+                "model": tr.model,
+                "probe_text": _TTS_PROBE,
             }
         else:  # pragma: no cover - 未来能力
             raise LLMError(f"能力 {capability} 暂无测试实现")
