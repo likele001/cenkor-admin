@@ -21,6 +21,7 @@ Cenkor Admin 文档目录。按用途选择。
 | [**upgrade.md**](upgrade.md) | 版本升级（用户升级 / 维护者发版 / 回滚） |
 | [**packaging.md**](packaging.md) | 打包交付（产物清单 / 命令 / 接收方部署） |
 | [**domain_setup.md**](domain_setup.md) | 域名绑定 + SSL |
+| [**multi_site_domains.md**](multi_site_domains.md) | **多站点域名与 Nginx 配置（教程）** —— 前台/后台域名 · 三种 conf 组织方式 · SSL · 状态七态 · 排障 · 上线清单 |
 | [**release/**](release/) | 发布记录与产物说明 |
 | [**addons/website_cms.md**](addons/website_cms.md) | 可选：外部官网 CMS 对接 |
 
