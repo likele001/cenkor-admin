@@ -175,6 +175,7 @@
       "system__upgrade": "在线升级",
       "system__users": "用户",
       "system__webhooks": "事件推送",
+      "system__notification-channels": "通知渠道",
       "tickets": "工单管理",
       "tickets__list": "工单列表",
       "trade-market": "交易与市场",

@@ -175,6 +175,7 @@
       "system__upgrade": "Online Upgrade",
       "system__users": "Users",
       "system__webhooks": "Webhooks",
+      "system__notification-channels": "Notification Channels",
       "tickets": "Tickets",
       "tickets__list": "Ticket List",
       "trade-market": "Trade & Markets",

@@ -130,6 +130,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'system/tasks', name: 'system-tasks', component: TasksView, meta: { permission: 'task:read' } },
       { path: 'system/settings', name: 'system-settings', component: SettingsView, meta: { permission: 'settings:read' } },
       { path: 'system/webhooks', name: 'system-webhooks', component: WebhooksView, meta: { permission: 'settings:read' } },
+      { path: 'system/notification-channels', name: 'system-notification-channels', component: () => import('@/views/system/NotificationChannelsView.vue'), meta: { permission: 'settings:read' } },
       { path: 'system/redirects', name: 'system-redirects', component: RedirectsView, meta: { permission: 'settings:read' } },
       { path: 'system/comments', name: 'system-comments', component: CommentsView, meta: { permission: 'settings:read' } },
       { path: 'system/forms', name: 'system-forms', component: FormsView, meta: { permission: 'settings:read' } },
