@@ -523,9 +523,13 @@ def _age_days(entry: Entry, now: datetime) -> int | None:
 # ---------------------------------------------------------------------------
 
 
-async def _site_domain(session: AsyncSession) -> str:
+async def _site_domain(session: AsyncSession, site_id: int) -> str:
     row = (
-        await session.execute(select(SiteConfig.value).where(SiteConfig.key == "brand.domain"))
+        await session.execute(
+            select(SiteConfig.value).where(
+                SiteConfig.site_id == site_id, SiteConfig.key == "brand.domain"
+            )
+        )
     ).scalar_one_or_none()
     if isinstance(row, str):
         return row.strip()
@@ -659,7 +663,7 @@ async def site_health(
     stmt = stmt.order_by(Entry.id.desc()).limit(_MAX_ENTRIES)
     entries = list((await session.execute(stmt)).scalars().all())
 
-    domain = await _site_domain(session)
+    domain = await _site_domain(session, site_id)
     graph = _build_graph(entries, domain)
 
     ct_rows = (
@@ -822,7 +826,7 @@ async def entry_health(
         .scalars()
         .all()
     )
-    domain = await _site_domain(session)
+    domain = await _site_domain(session, entry.site_id)
     graph = _build_graph(peers, domain)
 
     perf, perf_ready = await _load_perf(session)

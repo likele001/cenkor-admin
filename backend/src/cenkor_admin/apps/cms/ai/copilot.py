@@ -593,6 +593,41 @@ _DRAFT_SYSTEM = """你是资深内容编辑。根据用户给的素材和大纲�
    否则围栏会把外层 JSON 截断"""
 
 
+async def _chat_json_retry(llm, messages, *, temperature: float, max_tokens: int, tag: str):
+    """chat_json 失败后退避重试 1 次，并在重试时打 warning。
+
+    传输层（core/llm._post）已对网络/429/5xx 重试；这里兜住的是解析/格式类失败。
+    最终仍失败由调用方记录 failed 并抛给路由层。
+    """
+    try:
+        return await llm.chat_json(messages, temperature=temperature, max_tokens=max_tokens)
+    except Exception as exc:
+        logger.warning("cms.ai.retry_once tag={} err={}", tag, str(exc)[:200])
+        return await llm.chat_json(messages, temperature=temperature, max_tokens=max_tokens)
+
+
+async def _stream_phase1(llm, messages, *, temperature: float, max_tokens: int, meta: dict):
+    """阶段一流式生成；未吐出任何内容就失败时自动重试 1 次。
+
+    已向客户端吐过 delta 就不能重试 —— 重放会造成正文重复。
+    """
+    produced = False
+    for attempt in range(2):
+        meta.clear()
+        try:
+            async for delta in llm.chat_stream(
+                messages, temperature=temperature, max_tokens=max_tokens, meta_out=meta
+            ):
+                produced = True
+                yield delta
+            return
+        except Exception as exc:
+            if attempt == 0 and not produced:
+                logger.warning("cms.ai.draft_stream_retry err={}", str(exc)[:200])
+                continue
+            raise
+
+
 async def draft_entry(
     session: AsyncSession,
     content_type_id: int,
@@ -656,7 +691,9 @@ async def draft_entry(
     ]
 
     try:
-        raw, result = await llm.chat_json(messages, temperature=0.5, max_tokens=max_tokens)
+        raw, result = await _chat_json_retry(
+            llm, messages, temperature=0.5, max_tokens=max_tokens, tag="entry_draft"
+        )
     except Exception as exc:
         await _record(
             session,
@@ -835,7 +872,9 @@ async def draft_entry_stream(
     title = ""
     slug = ""
     try:
-        async for delta in llm.chat_stream(messages, temperature=0.5, max_tokens=max_tokens, meta_out=meta):
+        async for delta in _stream_phase1(
+            llm, messages, temperature=0.5, max_tokens=max_tokens, meta=meta
+        ):
             acc.append(delta)
             text = "".join(acc)
             if not header_done:
@@ -885,7 +924,8 @@ async def draft_entry_stream(
         extra_obj: dict[str, Any] = {}
         extra_result = None
         try:
-            extra_raw, extra_result = await llm.chat_json(
+            extra_raw, extra_result = await _chat_json_retry(
+                llm,
                 [
                     {"role": "system", "content": await prompts.get(session, "draft_extra", _DRAFT_EXTRA_SYSTEM)},
                     {
@@ -898,6 +938,7 @@ async def draft_entry_stream(
                 ],
                 temperature=0.3,
                 max_tokens=1200,
+                tag="entry_draft_extra",
             )
             extra_obj = _as_object(extra_raw, "补充元数据")
         except Exception as exc:
