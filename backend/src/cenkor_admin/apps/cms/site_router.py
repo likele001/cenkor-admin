@@ -132,6 +132,21 @@ class SiteWithStats(SiteOut):
     stats: SiteStats
 
 
+class SiteAiSettingsIn(BaseModel):
+    """站点级 AI 配置写入。None 字段不改动。"""
+
+    monthly_cost_limit: float | None = Field(None, ge=0, description="AI 月度成本上限（元）；不设则用全局配置")
+    default_kind: str | None = Field(None, max_length=32, description="站点默认 AI 内容类型")
+    default_model: str | None = Field(None, max_length=128, description="站点默认模型；覆盖全局 provider 绑定的模型名")
+
+
+class SiteAiSettingsOut(BaseModel):
+    site_id: int
+    monthly_cost_limit: float | None = None
+    default_kind: str | None = None
+    default_model: str | None = None
+
+
 # ---------------------------------------------------------------- 校验
 
 
@@ -649,3 +664,62 @@ async def put_site_features(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"features": feats, "labels": {k: v["label"] for k, v in FEATURES.items()}}
+
+
+_AI_SETTING_KEYS = ("ai.monthly_cost_limit", "ai.default_kind", "ai.default_model")
+
+
+async def _site_ai_config(db: DBSession, site_id: int) -> dict[str, Any]:
+    rows = (
+        (
+            await db.execute(
+                select(SiteConfig).where(
+                    SiteConfig.site_id == site_id,
+                    SiteConfig.key.in_(_AI_SETTING_KEYS),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    cfg = {r.key: r.value for r in rows}
+    return {
+        "site_id": site_id,
+        "monthly_cost_limit": cfg.get("ai.monthly_cost_limit"),
+        "default_kind": cfg.get("ai.default_kind"),
+        "default_model": cfg.get("ai.default_model"),
+    }
+
+
+@router.get("/{site_id}/ai/settings", response_model=SiteAiSettingsOut, summary="站点 AI 配置")
+async def get_site_ai_settings(site_id: int, db: DBSession) -> dict[str, Any]:
+    await _one(db, site_id)
+    return await _site_ai_config(db, site_id)
+
+
+@router.put("/{site_id}/ai/settings", response_model=SiteAiSettingsOut, summary="修改站点 AI 配置")
+async def put_site_ai_settings(
+    site_id: int, body: SiteAiSettingsIn, db: DBSession
+) -> dict[str, Any]:
+    await _one(db, site_id)
+    writes: list[tuple[str, Any]] = []
+    if body.monthly_cost_limit is not None:
+        writes.append(("ai.monthly_cost_limit", float(body.monthly_cost_limit)))
+    if body.default_kind is not None:
+        writes.append(("ai.default_kind", body.default_kind))
+    if body.default_model is not None:
+        writes.append(("ai.default_model", body.default_model.strip() or None))
+    for key, value in writes:
+        row = (
+            await db.execute(
+                select(SiteConfig).where(
+                    SiteConfig.site_id == site_id, SiteConfig.key == key
+                )
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            db.add(SiteConfig(site_id=site_id, key=key, value=value))
+        else:
+            row.value = value
+    await db.commit()
+    return await _site_ai_config(db, site_id)

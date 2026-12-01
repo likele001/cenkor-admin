@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from loguru import logger
@@ -213,6 +213,8 @@ class ProviderView:
     timeout: float = 60.0
     max_retries: int = 2
     extra_headers: dict[str, str] = field(default_factory=dict)
+    # 站点范围：None=全局，非空=站内专属。运行时解析时站专属优先。
+    site_id: int | None = None
 
 
 # ---------------------------------------------------------------- 缓存
@@ -221,7 +223,12 @@ class ProviderView:
 class Registry:
     def __init__(self) -> None:
         self.providers: dict[int, ProviderView] = {}
+        # 全局端点（全局 provider 的绑定 + .env 兜底）
         self.endpoints: dict[str, Endpoint] = {}
+        # 站专属端点：site_id -> {capability: Endpoint}
+        self.site_endpoints: dict[int, dict[str, Endpoint]] = {}
+        # 站级默认模型：site_id -> model 名（SiteConfig 'ai.default_model'）
+        self.site_default_models: dict[int, str] = {}
         self.loaded_at: float = 0.0
         self.ttl: float = 30.0
         self.last_error: str = ""
@@ -232,8 +239,29 @@ class Registry:
         return (time.monotonic() - self.loaded_at) > self.ttl
 
     def endpoint(self, capability: str) -> Endpoint | None:
+        # 站专属优先：站点配了自己的 provider 就用它，全局绑定兜底。
+        # registry 是单例共享缓存（TTL 30s），所以不在 load() 里按站过滤
+        # （跨站并发会把 A 站缓存当成 B 站的），而是在读取时按当前站解析。
+        from cenkor_admin.core.site_scope import current_site_id
+
+        sid = current_site_id()
+        if sid is not None:
+            ep = self.site_endpoints.get(sid, {}).get(capability)
+            if ep and ep.configured:
+                return ep
         ep = self.endpoints.get(capability)
-        return ep if ep and ep.configured else None
+        if not (ep and ep.configured):
+            return None
+        # 站级默认模型：本站配了 ai.default_model 时，对「全局 DB provider」的
+        # 绑定替换模型名。站专属绑定在上面已优先返回，不受影响；.env 端点
+        # （source=env、provider_id=None）也不覆盖。
+        if sid is not None:
+            model = self.site_default_models.get(sid)
+            if model and ep.source == "db" and ep.provider_id is not None:
+                prov = self.providers.get(ep.provider_id)
+                if prov is not None and prov.site_id is None:
+                    return replace(ep, model=model)
+        return ep
 
 
 _REGISTRY = Registry()
@@ -355,6 +383,7 @@ async def load(db: AsyncSession, *, force: bool = False) -> Registry:
 
     # 延迟导入，避免 models 与 registry 循环引用
     from cenkor_admin.apps.cms.ai.models import CmsAiCapability, CmsAiProvider
+    from cenkor_admin.apps.cms.models import SiteConfig
 
     try:
         rows = (await db.execute(select(CmsAiProvider))).scalars().all()
@@ -381,9 +410,13 @@ async def load(db: AsyncSession, *, force: bool = False) -> Registry:
             timeout=float(row.timeout_seconds or 60),
             max_retries=int(row.max_retries or 0),
             extra_headers=dict(row.extra_headers or {}),
+            site_id=row.site_id,
         )
 
+    # 端点按 provider 的站点范围分流：全局 provider 的绑定进 endpoints，
+    # 站专属 provider 的绑定进 site_endpoints[site_id]。
     endpoints: dict[str, Endpoint] = {}
+    site_endpoints: dict[int, dict[str, Endpoint]] = {}
     for cap in caps:
         if not cap.enabled:
             continue
@@ -393,7 +426,7 @@ async def load(db: AsyncSession, *, force: bool = False) -> Registry:
         if prov.key_error:
             # 密钥解不开：跳过，让 env 兜底或标记未配置，而不是拿空 key 去撞 401
             continue
-        endpoints[cap.capability] = Endpoint(
+        ep = Endpoint(
             capability=cap.capability,
             base_url=prov.base_url,
             model=cap.model,
@@ -408,16 +441,56 @@ async def load(db: AsyncSession, *, force: bool = False) -> Registry:
             extra_headers=prov.extra_headers,
             source="db",
         )
+        if prov.site_id is not None:
+            site_endpoints.setdefault(prov.site_id, {})[cap.capability] = ep
+        else:
+            endpoints[cap.capability] = ep
+
+    # 站级默认模型：SiteConfig('ai.default_model')，供 endpoint() 对全局
+    # DB provider 的绑定按站替换模型名。SiteConfig 是站点归属表，缓存是全站
+    # 共享的，所以这里用 bypass 读全站配置再按 site_id 归组。
+    site_default_models: dict[int, str] = {}
+    try:
+        from cenkor_admin.core.site_scope import site_scope_bypass
+
+        with site_scope_bypass():
+            cfg_rows = (
+                (
+                    await db.execute(
+                        select(SiteConfig).where(
+                            SiteConfig.key == "ai.default_model",
+                            SiteConfig.value.is_not(None),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        for cfg in cfg_rows:
+            v = cfg.value
+            if isinstance(v, str) and v.strip():
+                site_default_models[cfg.site_id] = v.strip()
+    except Exception as exc:  # 配置缺失或表未建好不致命
+        logger.warning("ai_registry.default_model_load_failed", error=str(exc))
 
     # 后台没配的能力用环境变量补上——不覆盖后台已配的
+    # 注：站专属 provider 不写进全局 endpoints（在 endpoint() 按当前站解析），
+    # 全局兜底仍是「全局 provider + env」：站点没配时可用全局模型。
     for cap_key, ep in _env_endpoints().items():
         endpoints.setdefault(cap_key, ep)
 
     _REGISTRY.providers = providers
     _REGISTRY.endpoints = endpoints
+    _REGISTRY.site_endpoints = site_endpoints
+    _REGISTRY.site_default_models = site_default_models
     _REGISTRY.loaded_at = time.monotonic()
     _REGISTRY.last_error = ""
-    logger.debug("ai_registry.loaded", providers=len(providers), endpoints=sorted(endpoints))
+    logger.debug(
+        "ai_registry.loaded",
+        providers=len(providers),
+        endpoints=sorted(endpoints),
+        site_endpoints=len(site_endpoints),
+    )
     return _REGISTRY
 
 

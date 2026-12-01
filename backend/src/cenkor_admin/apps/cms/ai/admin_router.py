@@ -156,6 +156,8 @@ class ProviderIn(BaseModel):
     max_retries: int = Field(default=2, ge=0, le=5)
     enabled: bool = True
     remark: str | None = Field(default=None, max_length=255)
+    # 站点范围：None=全局（所有站可用），非空=仅该站可见可用（站级隔离）
+    site_id: int | None = Field(default=None, description="None=全局；指定站点 id=站内专属")
 
 
 class ProviderPatch(BaseModel):
@@ -168,6 +170,7 @@ class ProviderPatch(BaseModel):
     max_retries: int | None = Field(default=None, ge=0, le=5)
     enabled: bool | None = None
     remark: str | None = Field(default=None, max_length=255)
+    site_id: int | None = Field(default=None, description="修改站点范围；None=全局")
 
 
 class CapabilityIn(BaseModel):
@@ -214,6 +217,7 @@ async def _provider_out(db: AsyncSession, row: CmsAiProvider) -> dict[str, Any]:
         "enabled": row.enabled,
         "remark": row.remark,
         "is_builtin": row.is_builtin,
+        "site_id": row.site_id,
         "bound_capabilities": caps,
         "last_test_at": row.last_test_at.isoformat() if row.last_test_at else None,
         "last_test_ok": row.last_test_ok,
@@ -296,8 +300,20 @@ async def presets() -> list[dict[str, Any]]:
 
 
 @router.get("/providers", summary="服务商列表", dependencies=[_READ])
-async def list_providers(db: AsyncSession = Depends(get_db)) -> list[dict[str, Any]]:
-    rows = (await db.execute(select(CmsAiProvider).order_by(CmsAiProvider.id))).scalars().all()
+async def list_providers(
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    from cenkor_admin.core.site_scope import current_site_id
+
+    sid = current_site_id()
+    cond = CmsAiProvider.site_id.is_(None)
+    if sid is not None:
+        cond = cond | (CmsAiProvider.site_id == sid)
+    rows = (
+        await db.execute(
+            select(CmsAiProvider).where(cond).order_by(CmsAiProvider.id)
+        )
+    ).scalars().all()
     return [await _provider_out(db, row) for row in rows]
 
 
@@ -309,10 +325,20 @@ async def create_provider(
     _: Any = _WRITE,
 ) -> dict[str, Any]:
     slug = payload.slug.strip().lower()
-    exists = (await db.execute(select(CmsAiProvider.id).where(CmsAiProvider.slug == slug))).first()
+    from cenkor_admin.core.site_scope import current_site_id
+
+    # 同站内 slug 唯一；全局与站点各持一份同名也允许（互不干扰）
+    sid = payload.site_id if payload.site_id is not None else current_site_id()
+    cond = [CmsAiProvider.slug == slug]
+    if sid is None:
+        cond.append(CmsAiProvider.site_id.is_(None))
+    else:
+        cond.append(CmsAiProvider.site_id == sid)
+    exists = (await db.execute(select(CmsAiProvider.id).where(*cond))).first()
     if exists:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=f"标识 {slug} 已存在，请换一个"
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"标识 {slug} 在该范围内已存在，请换一个",
         )
 
     row = CmsAiProvider(
@@ -327,6 +353,7 @@ async def create_provider(
         max_retries=payload.max_retries,
         enabled=payload.enabled,
         remark=payload.remark,
+        site_id=sid,
         updated_by=user.id,
     )
     db.add(row)
@@ -364,6 +391,8 @@ async def update_provider(
         row.enabled = payload.enabled
     if payload.remark is not None:
         row.remark = payload.remark
+    if payload.site_id is not None:
+        row.site_id = payload.site_id
 
     # 密钥：留空或回传掩码串 = 不修改。这个判断必须在前端拿到 hint 之后再存，
     # 否则「编辑其他字段」会顺手把密钥覆盖成 ****a1b2，服务直接不可用。
