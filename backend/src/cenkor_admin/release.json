@@ -1,12 +1,12 @@
 {
-  "version": "0.5.29",
+  "version": "0.6.0",
   "channel": "stable",
-  "released_at": "2026-11-28",
+  "released_at": "2026-12-01",
   "notes_url": "https://github.com/likele001/cenkor-admin/releases",
   "docker_registry": "ghcr.io/likele001",
   "docker_image": "cenkor-admin",
   "core_pkg_url": "https://github.com/likele001/cenkor-admin/releases/latest",
   "upgrade_docs": "https://github.com/likele001/cenkor-admin/blob/main/docs/upgrade.md",
   "required_platform": ">=0.1.0",
-  "notes": "站点配置按站隔离（cms_site_config 主键改 (site_id, key)，纳入 site_scope，建站自动继承主站配置）；新增域名绑定状态检测 GET /cms/sites/{id}/domain 与站点管理页域名状态面板，七态判定（unset/dns_missing/dns_www_only/ip_mismatch/dns_ok/nginx_ok/live）并生成可粘贴的 DNS/nginx/证书命令，探测改走本机 HTTP 以规避宝塔 vhost 目录 root:700 的 PermissionError；修 static_cache.site_domain 回退查询漏 site_id 导致跨站写错 canonical；改域名后立刻清 60s 缓存；新增通知投递 outbox（scheduler.tick 消费 + 退避重试）与 entry.submitted / publish.failed 钩子；迁移链自洽：monitor 迁移登记 .gitignore，notify 改挂公开 head cms_ab"
+  "notes": "站点级 AI 隔离：AI 能力（服务商/模型/成本上限）可按站点配置，站点专属优先于全局；新增月度成本闸门，超限只拦本站 AI 写操作。批量生产支持 seo / translate / redistribute 三类条目级 Agent；条目支持跨站复制（可同时翻译）。新增跨站用量报表与按应用用量明细。域名探测改为请求真实站点接口，避免默认站点误判已上线；llms.txt 带城市分站 GEO。"
 }
