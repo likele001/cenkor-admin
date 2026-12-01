@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from sqlalchemy import Text, cast, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -1235,6 +1235,108 @@ async def restore_entry_version(
     # [P2] 回滚后内容变了，静态页必须重建
     await _purge_static(db, entry.site_id, [old_slug, entry.slug])
     return _entry_to_dict(entry)
+
+
+@router.post("/entries/{entry_id}/copy-to-site", summary="复制条目到其他站点")
+async def copy_entry_to_site(
+    entry_id: int,
+    body: dict[str, Any] = Body(default={}),
+    db: AsyncSession = Depends(get_db),
+    current: auth_models.User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """把条目复制到目标站点：正文 / 标题 / 封面（content）/ SEO 一并复制，
+    ai_origin=copy、状态 draft、分类留空（分类是站内结构，不跨站带）。
+    可选 translate=1：复制后对目标站副本跑多语言翻译，产出译文草稿。
+    目标站存在性与权限校验：复制不改来源站，目标站通过 site_scope_for 包裹
+    写入（strict 模式下 cms_entries 写入会被强制归属目标站）。
+    """
+    from cenkor_admin.core.site_scope import site_scope_bypass, site_scope_for
+
+    target_site_id = body.get("site_id")
+    translate = bool(body.get("translate", False))
+    if not target_site_id or int(target_site_id) <= 0:
+        raise HTTPException(status_code=400, detail="site_id 必填（目标站点）")
+    target_site_id = int(target_site_id)
+
+    # 源条目读取：可能在非本站上下文打开（如列表跨站勾选），bypass 保证能读到
+    with site_scope_bypass():
+        src = await db.get(models.Entry, entry_id)
+    if not src or src.deleted_at:
+        raise HTTPException(status_code=404, detail=f"条目 {entry_id} 不存在")
+    if src.site_id == target_site_id:
+        raise HTTPException(status_code=400, detail="目标站点与来源站点相同，无需复制")
+
+    with site_scope_bypass():
+        target = (
+            await db.execute(select(models.Site).where(models.Site.id == target_site_id))
+        ).scalar_one_or_none()
+    if not target:
+        raise HTTPException(status_code=404, detail=f"目标站点 {target_site_id} 不存在")
+
+    # 目标站 slug 冲突：加 -copy-2/-copy-3 后缀避开（bypass：目标站可能不是当前站）
+    base_slug = src.slug or ""
+    slug = base_slug
+    n = 2
+    with site_scope_bypass():
+        while slug:
+            dup = (
+                await db.execute(
+                    select(models.Entry.id).where(
+                        models.Entry.site_id == target_site_id,
+                        models.Entry.slug == slug,
+                        models.Entry.deleted_at.is_(None),
+                    )
+                )
+            ).scalar_one_or_none()
+            if dup is None:
+                break
+            slug = f"{base_slug}-copy-{n}"
+            n += 1
+
+    copied = models.Entry(
+        site_id=target_site_id,
+        content_type_id=src.content_type_id,
+        slug=slug or None,
+        url_path=None,  # 手填路径全站唯一，复制不带走
+        title=src.title,
+        content=src.content or {},
+        custom_fields=src.custom_fields or {},
+        seo=src.seo or {},
+        category_id=None,
+        status="draft",
+        author_id=current.id,
+        sort=src.sort,
+        ai_origin="copy",
+    )
+
+    trans = {}
+    with site_scope_for(target_site_id):
+        db.add(copied)
+        await db.flush()
+        if translate:
+            from cenkor_admin.apps.cms.ai import copilot as ai_copilot
+
+            langs = [str(lg) for lg in (body.get("langs") or []) if str(lg).strip()][:10]
+            if langs:
+                try:
+                    trans = await ai_copilot.translate_entry(
+                        db,
+                        copied,
+                        langs,
+                        created_by=current.id,
+                        overwrite=bool(body.get("overwrite", False)),
+                    )
+                except Exception as exc:
+                    log.warning("copy_to_site.translate_failed", error=str(exc))
+                    trans = {"error": str(exc)[:300]}
+        await db.commit()
+
+    return {
+        "copied_id": copied.id,
+        "entry": _entry_to_dict(copied),
+        "target_site_id": target_site_id,
+        "translate": trans,
+    }
 
 
 @router.delete("/entries/{entry_id}", status_code=status.HTTP_204_NO_CONTENT)

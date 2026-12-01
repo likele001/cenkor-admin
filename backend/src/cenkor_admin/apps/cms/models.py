@@ -438,7 +438,8 @@ class Entry(Base):
 
     view_count: Mapped[int] = mapped_column(Integer, default=0)
 
-    # AI 来源标记：NULL = 人工创建；draft/rewrite/translate = AI 产出。
+    # AI 来源标记：NULL = 人工创建；draft/rewrite/translate/copy = AI 产出
+    # （copy = 跨站复制，见 content_engine_router.copy_entry_to_site）。
     # ai_generation_id 指回 cms_ai_generations，用于追溯模型、token、提示词版本。
     ai_origin: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     ai_generation_id: Mapped[int | None] = mapped_column(
