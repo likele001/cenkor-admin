@@ -159,6 +159,8 @@ class CmsAiProvider(Base):
     max_retries: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     remark: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # 站点范围：NULL=全局（所有站可用），非空=仅该站可见可用（租户级密钥隔离）
+    site_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
 
     # 连通性测试结果留痕：界面上直接显示「上次测试成功/失败」
     last_test_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -268,6 +270,10 @@ class CmsAiBatchJob(Base):
     )
     # 冗余 key：列表页免 join，内容类型改名也不影响历史批次的可读性
     content_type_key: Mapped[str] = mapped_column(String(60), nullable=False)
+    # Agent 类型：draft=选题起草（默认）/ seo=按条目生成 SEO / translate=批量翻译 / redistribute=渠道改编
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, default="draft", server_default="draft")
+    # redistribute 批次的目标渠道（wechat/xiaohongshu/...），其它 kind 留空
+    channel: Mapped[str | None] = mapped_column(String(40), nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", index=True)
     lang: Mapped[str] = mapped_column(String(20), nullable=False, default="zh-CN")
     total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
