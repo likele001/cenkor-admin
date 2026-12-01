@@ -22,6 +22,8 @@ interface Job {
   name: string
   content_type_id: number
   content_type_key: string
+  kind: string
+  channel: string | null
   status: string
   lang: string
   total: number
@@ -78,10 +80,39 @@ const loading = ref(false)
 const showForm = ref(false)
 const formCtId = ref<number | null>(null)
 const formName = ref('')
+const formKind = ref<'draft' | 'seo' | 'translate' | 'redistribute'>('draft')
 const formTopics = ref('')
+const formChannel = ref('')
+const formEntryIds = ref<number[]>([])
+const entryCandidates = ref<{ id: number; title: string; status: string }[]>([])
 const formConcurrency = ref(1)
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null
+
+const AGENT_META: Record<string, { label: string; desc: string }> = {
+  draft: { label: '选题起草', desc: '给一批选题，逐篇起草成草稿' },
+  seo: { label: 'SEO 批量', desc: '给已有草稿条目批量生成并合并 SEO 建议' },
+  translate: { label: '批量翻译', desc: '把已有条目翻译到目标语言（译文保持草稿）' },
+  redistribute: { label: '渠道改编', desc: '把条目改写成指定渠道体裁，产出新草稿' },
+}
+
+const isEntryLevel = computed(() => formKind.value !== 'draft')
+
+async function loadEntryCandidates() {
+  if (!formCtId.value) return
+  const params = new URLSearchParams({
+    page: '1',
+    page_size: '100',
+    content_type_key: contentTypes.value.find((c) => c.id === formCtId.value)?.key || '',
+    status: 'draft',
+  })
+  const { data } = await api.get(`/api/v1/cms/entries?${params}`)
+  entryCandidates.value = (data.items || []).map((e: any) => ({
+    id: e.id,
+    title: e.title || e.name || `#${e.id}`,
+    status: e.status,
+  }))
+}
 
 const topicsParsed = computed(() => {
   const seen = new Set<string>()
@@ -93,6 +124,11 @@ const topicsParsed = computed(() => {
     out.push(t)
   }
   return out
+})
+
+watch([formCtId, formKind], () => {
+  formEntryIds.value = []
+  if (formKind.value !== 'draft') loadEntryCandidates()
 })
 
 function errText(e: any): string {
@@ -202,9 +238,18 @@ async function createJob() {
     error.value = '请选择内容类型'
     return
   }
-  const topics = topicsParsed.value
-  if (!topics.length) {
-    error.value = '至少要有一个选题'
+  let topics: string[] = []
+  if (formKind.value === 'draft') {
+    topics = topicsParsed.value
+    if (!topics.length) {
+      error.value = '至少要有一个选题'
+      return
+    }
+  } else if (!formEntryIds.value.length) {
+    error.value = '至少要选一个条目'
+    return
+  } else if (formKind.value === 'redistribute' && !formChannel.value) {
+    error.value = '渠道改编需要选目标渠道'
     return
   }
   busy.value = true
@@ -212,12 +257,18 @@ async function createJob() {
     const { data } = await api.post<Detail>('/api/v1/cms/ai/batch', {
       name: formName.value.trim() || null,
       content_type_id: formCtId.value,
-      topics,
+      kind: formKind.value,
+      topics: formKind.value === 'draft' ? topics : null,
+      entry_ids: formKind.value === 'draft' ? null : formEntryIds.value,
+      channel: formKind.value === 'redistribute' ? formChannel.value : null,
       concurrency: formConcurrency.value,
     })
     showForm.value = false
     formName.value = ''
     formTopics.value = ''
+    formKind.value = 'draft'
+    formChannel.value = ''
+    formEntryIds.value = []
     flash(`已建批次：${data.total} 篇`)
     await refreshAll()
     await selectJob(data.id)
@@ -368,7 +419,7 @@ onUnmounted(() => {
                   </span>
                 </div>
                 <div class="mt-1 text-[11px] text-ink-400">
-                  {{ j.content_type_key }} · {{ fmtTime(j.created_at) }}
+                  {{ j.kind || 'draft' }} · {{ j.content_type_key }} · {{ fmtTime(j.created_at) }}
                 </div>
               </button>
             </li>
@@ -386,7 +437,16 @@ onUnmounted(() => {
               </button>
             </div>
 
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <label class="block">
+                <span class="text-xs text-ink-500">Agent 类型</span>
+                <select
+                  v-model="formKind"
+                  class="mt-1 w-full text-sm rounded-lg border border-ink-200 px-3 py-2 focus:outline-none focus:border-ink-900"
+                >
+                  <option v-for="(m, k) in AGENT_META" :key="k" :value="k">{{ m.label }}</option>
+                </select>
+              </label>
               <label class="block">
                 <span class="text-xs text-ink-500">{{ t("apps.内容类型_ao6o90") }}</span>
                 <select
@@ -420,7 +480,10 @@ onUnmounted(() => {
               </label>
             </div>
 
-            <label class="block mt-3">
+            <p class="mt-2 text-xs text-ink-400">{{ AGENT_META[formKind].desc }}</p>
+
+            <!-- draft：选题 textarea -->
+            <label v-if="formKind === 'draft'" class="block mt-3">
               <span class="text-xs text-ink-500">
                 {{ t("aiBatch.选题_1adkpv") }}
               </span>
@@ -433,7 +496,56 @@ onUnmounted(() => {
               ></textarea>
             </label>
 
-            <div class="mt-3 flex flex-wrap items-center gap-2">
+            <!-- 条目级批量：单选入口区 -->
+            <div v-else class="mt-3">
+              <label class="block">
+                <span class="text-xs text-ink-500">
+                  {{ formKind === 'translate' ? '选择要翻译的条目' : formKind === 'seo' ? '选择要生成 SEO 的草稿条目' : '选择要改编的条目' }}
+                  （{{ formEntryIds.length }} 已选）
+                </span>
+                <input
+                  class="mt-1 w-full text-sm rounded-lg border border-ink-200 px-3 py-2 focus:outline-none focus:border-ink-900"
+                  placeholder="加载草稿条目中…"
+                  readonly
+                />
+              </label>
+              <div class="mt-2 max-h-56 overflow-y-auto border border-ink-200 rounded-lg divide-y divide-ink-100">
+                <label
+                  v-for="e in entryCandidates"
+                  :key="e.id"
+                  class="flex items-start gap-2 px-3 py-2 hover:bg-ink-50 cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    :value="e.id"
+                    v-model="formEntryIds"
+                    class="mt-0.5 shrink-0"
+                  />
+                  <span class="text-sm text-ink-800 min-w-0 break-all">{{ e.title }}</span>
+                </label>
+                <div v-if="!entryCandidates.length" class="px-3 py-3 text-sm text-ink-400">
+                  当前类型暂无草稿条目{{ formKind === 'translate' ? '（翻译也要求先有草稿/已发布正文）' : '' }}
+                </div>
+              </div>
+              <button
+                class="mt-2 text-xs text-ink-500 hover:text-ink-900"
+                @click="loadEntryCandidates"
+              >
+                重新加载条目
+              </button>
+            </div>
+
+            <!-- redistribute：目标渠道 -->
+            <label v-if="formKind === 'redistribute'" class="block mt-3">
+              <span class="text-xs text-ink-500">目标渠道</span>
+              <input
+                v-model="formChannel"
+                class="mt-1 w-full text-sm rounded-lg border border-ink-200 px-3 py-2 focus:outline-none focus:border-ink-900"
+                placeholder="如 zhihu / xiaohongshu / weixin / seo（以后台支持渠道为准）"
+              />
+            </label>
+
+<div class="mt-3 flex flex-wrap items-center gap-2">
               <span class="text-xs text-ink-400">
                 {{ t("aiBatch.有效_i2xr") }} <span class="font-semibold text-ink-900">{{ topicsParsed.length }}</span> {{ t("aiBatch.条_kf5") }}
                 <span v-if="topicsParsed.length > 200" class="text-red-600">{{ t("aiBatch.text_1c590r") }}</span>
@@ -447,7 +559,11 @@ onUnmounted(() => {
               </button>
               <button
                 class="px-4 py-2 text-sm rounded-lg bg-ink-900 text-white font-medium disabled:opacity-40"
-                :disabled="busy || !topicsParsed.length || !canManage"
+                :disabled="
+                  busy ||
+                  !canManage ||
+                  (formKind === 'draft' ? !topicsParsed.length : !formEntryIds.length)
+                "
                 @click="createJob"
               >
                 {{ t("aiBatch.创建批次_ar7akn") }}

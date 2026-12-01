@@ -37,6 +37,8 @@
   "当前域名_175m15": "This domain comes from the brand config (brand.domain), which is what the site actually uses in production. Saving it here writes it into the site's domain field.",
   "排序_hge5": "Sort",
   "新建站点_d88e6i": "New site",
+  "站点模板_9k2m4x": "Site template",
+  "模板提示_7p3q5r": "Pick a theme now; you can change it later in the theme market.",
   "服务端命_1mpdu9": "Server commands",
   "未探测_1u7n0b": "Not probed",
   "未绑定_fq1zn": "Not bound",

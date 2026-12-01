@@ -5,6 +5,7 @@ const { t } = useI18n()
 import { ref, onMounted, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth'
 import DynamicFieldRenderer from '@/components/cms/DynamicFieldRenderer.vue'
 import AiRewriteDialog from '@/components/cms/AiRewriteDialog.vue'
 import EntryAiPanel from '@/components/cms/EntryAiPanel.vue'
@@ -38,6 +39,7 @@ const ct = ref<ContentType | null>(null)
 const categories = ref<Category[]>([])
 const allTags = ref<Tag[]>([])
 const entry = ref<any>(null)
+const entrySiteId = ref<number | null>(null)
 const form = ref({
   title: (route.query.title as string) || '', slug: '', content: {} as Record<string, any>,
   custom_fields: {} as Record<string, any>,
@@ -185,6 +187,101 @@ const savedEntryId = computed(() => {
   const id = Number(route.params.id)
   return Number.isFinite(id) && id > 0 ? id : null
 })
+
+// ---- AI 起草（仅新建）：一句话 → 整篇草稿 → 落库为 draft → 进入编辑器 ----
+// 起草结果统一交给服务端 create_entry_from_draft 落库，字段映射与校验只有后端一份，
+// 前端不做二次映射，避免内容字段规则两处漂移。
+const aiDraftOpen = ref(false)
+const aiDraftBrief = ref('')
+const aiDraftBusy = ref(false)
+const aiDraftErr = ref('')
+const aiDraftPreview = ref({ title: '', body: '' })
+const authStore = useAuthStore()
+
+function openAiDraft() {
+  aiDraftBrief.value = ''
+  aiDraftErr.value = ''
+  aiDraftPreview.value = { title: '', body: '' }
+  aiDraftOpen.value = true
+}
+
+async function runAiDraft() {
+  const brief = aiDraftBrief.value.trim()
+  if (!brief || !ct.value || aiDraftBusy.value) return
+  aiDraftBusy.value = true
+  aiDraftErr.value = ''
+  aiDraftPreview.value = { title: '', body: '' }
+  const base = import.meta.env.VITE_API_BASE_URL || ''
+  try {
+    const resp = await fetch(`${base}/api/v1/cms/ai/entries/draft/stream`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authStore.token ? { Authorization: `Bearer ${authStore.token}` } : {}),
+      },
+      body: JSON.stringify({
+        content_type_id: ct.value.id,
+        brief,
+        lang: activeLang.value === 'default' ? 'zh-CN' : activeLang.value,
+      }),
+    })
+    if (!resp.ok || !resp.body) {
+      let detail = `HTTP ${resp.status}`
+      try {
+        const j = await resp.json()
+        detail = j.detail || detail
+      } catch {
+        /* 非 JSON 错误体 */
+      }
+      throw new Error(detail)
+    }
+    const reader = resp.body.getReader()
+    const decoder = new TextDecoder()
+    let buf = ''
+    let finalDraft: Record<string, any> | null = null
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true })
+      let idx: number
+      while ((idx = buf.indexOf('\n\n')) >= 0) {
+        const raw = buf.slice(0, idx)
+        buf = buf.slice(idx + 2)
+        let ev = 'message'
+        let dataStr = ''
+        for (const line of raw.split('\n')) {
+          if (line.startsWith('event:')) ev = line.slice(6).trim()
+          else if (line.startsWith('data:')) dataStr += line.slice(5).trim()
+        }
+        if (!dataStr) continue
+        let data: any
+        try {
+          data = JSON.parse(dataStr)
+        } catch {
+          continue
+        }
+        if (ev === 'meta') {
+          aiDraftPreview.value.title = data.title || aiDraftPreview.value.title
+        } else if (ev === 'delta') {
+          aiDraftPreview.value.body += data.t || ''
+        } else if (ev === 'done') {
+          finalDraft = data
+        } else if (ev === 'error') {
+          throw new Error(data.detail || 'AI 生成失败')
+        }
+      }
+    }
+    if (!finalDraft) throw new Error('未收到完整草稿')
+    const { data: saved } = await api.post('/api/v1/cms/ai/entries/draft/save', finalDraft)
+    aiDraftOpen.value = false
+    // 整页跳转而非 router.replace：让编辑器重新挂载并按 id 拉取刚落库的草稿
+    window.location.assign(`/cms/entries/${saved.entry_id}/edit`)
+  } catch (e: any) {
+    aiDraftErr.value = e?.message || 'AI 生成失败'
+  } finally {
+    aiDraftBusy.value = false
+  }
+}
 
 const REWRITE_PRESETS = [
   { key: 'polish', label: '润色' },
@@ -350,7 +447,9 @@ function applyEntry(data: any) {
 }
 
 async function loadEntryDetail(id: number) {
-  applyEntry(await fetchEntry(id))
+  const data = await fetchEntry(id)
+  entrySiteId.value = data?.site_id ?? null
+  applyEntry(data)
 }
 
 async function loadCtAndOptions() {
@@ -432,6 +531,54 @@ async function doPublish() {
     publishResults.value = [{ channel: '—', ok: false, error: e?.message || '发布失败', external_url: null }]
   } finally {
     publishing.value = false
+  }
+}
+
+/* ---- 复制到其他站点（MS3） ---- */
+const copyOpen = ref(false)
+const copySites = ref<{ id: number; name: string; key: string }[]>([])
+const copyTarget = ref<number | null>(null)
+const copyTranslate = ref(false)
+const copyBusy = ref(false)
+const copyErr = ref('')
+const copyDone = ref('')
+
+async function openCopyToSite() {
+  copyOpen.value = true
+  copyErr.value = ''
+  copyDone.value = ''
+  if (!copySites.value.length) {
+    try {
+      const { data } = await api.get('/api/v1/cms/sites')
+      copySites.value = (data || [])
+        .filter((s: any) => s.id !== entrySiteId.value)
+        .map((s: any) => ({ id: s.id, name: s.name || s.key, key: s.key }))
+      copyTarget.value = copySites.value[0]?.id ?? null
+    } catch (e: any) {
+      copyErr.value = e?.response?.data?.detail || '站点列表加载失败'
+    }
+  }
+}
+
+async function doCopyToSite() {
+  if (!copyTarget.value) return
+  copyBusy.value = true
+  copyErr.value = ''
+  copyDone.value = ''
+  try {
+    const body: Record<string, any> = { site_id: copyTarget.value, translate: copyTranslate.value }
+    const langs = (drafts.value && Object.keys(drafts.value).length ? Object.keys(drafts.value) : [])
+    if (copyTranslate.value && langs.length) body.langs = langs
+    const { data } = await api.post(
+      `/api/v1/cms/entries/${route.params.id}/copy-to-site`,
+      body,
+    )
+    copyDone.value = `已复制为草稿 #${data.copied_id}（${data.entry.title}）`
+  } catch (e: any) {
+    const detail = e?.response?.data?.detail
+    copyErr.value = typeof detail === 'string' ? detail : (e?.message || '复制失败')
+  } finally {
+    copyBusy.value = false
   }
 }
 
@@ -576,6 +723,11 @@ onMounted(async () => {
     await loadCtAndOptions()
     if (rawEntry) applyEntry(rawEntry)
 
+    // 从列表页「AI 起草新建」进入时直接弹出起草框；?manual=1 则跳过
+    if (isNew.value && ct.value && route.query.ai === '1') {
+      openAiDraft()
+    }
+
     if (!isNew.value) {
       await loadTranslations(Number(route.params.id))
       await loadVersions(Number(route.params.id))
@@ -592,11 +744,16 @@ onMounted(async () => {
 
 <template>
   <div>
-    <div class="flex items-center gap-2 mb-6">
-      <router-link to="/cms/entries" class="text-ink-400 hover:text-ink-600 text-sm">{{ t('fieldDefinitions.text_1aztzu') }}</router-link>
-      <h1 class="text-2xl font-semibold tracking-tight">
-        {{ isNew ? $t('entryEdit.新建_htfu') : $t('entryEdit.编辑_mekb') }} {{ ct?.icon }} {{ ct?.name || $t('entryEdit.内容_edas') }}
-      </h1>
+    <div class="flex items-center justify-between gap-2 mb-6">
+      <div class="flex items-center gap-2">
+        <router-link to="/cms/entries" class="text-ink-400 hover:text-ink-600 text-sm">{{ t('fieldDefinitions.text_1aztzu') }}</router-link>
+        <h1 class="text-2xl font-semibold tracking-tight">
+          {{ isNew ? $t('entryEdit.新建_htfu') : $t('entryEdit.编辑_mekb') }} {{ ct?.icon }} {{ ct?.name || $t('entryEdit.内容_edas') }}
+        </h1>
+      </div>
+      <button v-if="isNew && ct" class="btn-primary text-sm" @click="openAiDraft">
+        ✨ {{ $t('entryEdit.AI起草_k2m9p') }}
+      </button>
     </div>
 
     <div v-if="!ct" class="card text-ink-500">{{ t('usersList.加载中_b0k5km') }}</div>
@@ -808,6 +965,9 @@ onMounted(async () => {
           <button class="btn-ghost text-sm text-amber-600 w-full" @click="factCheckOpen = true">
             {{ $t('entryEdit.text_qih2us') }}
           </button>
+          <button v-if="!isNew" class="btn-ghost text-sm text-sky-600 w-full" @click="openCopyToSite">
+            复制到站点…
+          </button>
           <div v-if="form.status === 'draft' || form.status === 'approved'" class="flex gap-2">
             <button class="btn-ghost text-sm text-purple-600 w-full" @click="submitReview">{{ $t('entryEdit.提交审核_cx6emj') }}</button>
           </div>
@@ -868,6 +1028,40 @@ onMounted(async () => {
       </div>
     </div>
 
+    <!-- 复制到站点弹层 -->
+    <div v-if="copyOpen" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" @click.self="copyOpen = false">
+      <div class="bg-white rounded-lg shadow-xl max-w-md w-full p-5 space-y-3">
+        <div class="flex items-center justify-between mb-1">
+          <h3 class="font-medium">复制到其他站点</h3>
+          <button @click="copyOpen = false" class="text-ink-400 hover:text-ink-600 text-lg leading-none">✕</button>
+        </div>
+        <p class="text-xs text-ink-400">
+          复制正文 / 标题 / 封面 / SEO 到目标站，生成独立草稿（不联动编辑）。目标站可开启翻译。
+        </p>
+
+        <label class="block text-sm text-ink-600">目标站点
+          <select v-model="copyTarget" class="input mt-1 w-full text-sm">
+            <option v-for="s in copySites" :key="s.id" :value="s.id">{{ s.name }}（{{ s.key }}）</option>
+          </select>
+        </label>
+
+        <label class="flex items-center gap-2 text-sm text-ink-600 pt-1">
+          <input type="checkbox" v-model="copyTranslate" class="accent-ink-900" />
+          复制后翻译成目标语言草稿
+        </label>
+
+        <div v-if="copyDone" class="text-xs text-emerald-600 bg-emerald-50 border border-emerald-200 rounded px-3 py-2">{{ copyDone }}</div>
+        <div v-if="copyErr" class="text-xs text-red-600">{{ copyErr }}</div>
+
+        <div class="flex justify-end gap-2 pt-1">
+          <button class="btn text-sm" @click="copyOpen = false">取消</button>
+          <button class="btn-primary text-sm" :disabled="copyBusy || !copyTarget" @click="doCopyToSite">
+            {{ copyBusy ? '复制中…' : '复制到目标站' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- 版本快照预览弹层 -->
     <div v-if="showVersionPreview" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" @click.self="showVersionPreview = false">
       <div class="bg-white rounded-lg shadow-xl max-w-lg w-full max-h-[80vh] overflow-auto p-5">
@@ -908,5 +1102,34 @@ onMounted(async () => {
       :presets="rewriteTarget === 'title' ? TITLE_PRESETS : REWRITE_PRESETS"
       @apply="applyRewrite"
     />
+
+    <!-- AI 起草：新建时从一句话生成整篇草稿，落库后直接进入编辑器继续改 -->
+    <div v-if="aiDraftOpen" class="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" @click.self="!aiDraftBusy && (aiDraftOpen = false)">
+      <div class="bg-white rounded-lg shadow-xl max-w-lg w-full max-h-[80vh] overflow-auto p-5 space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="font-medium">✨ {{ $t('entryEdit.AI起草_k2m9p') }}</h3>
+          <button :disabled="aiDraftBusy" class="text-ink-400 hover:text-ink-600 text-lg leading-none" @click="aiDraftOpen = false">✕</button>
+        </div>
+        <p class="text-xs text-ink-500">{{ $t('entryEdit.一句话生_3nq7r') }}</p>
+        <textarea
+          v-model="aiDraftBrief"
+          rows="4"
+          class="input"
+          :disabled="aiDraftBusy"
+          :placeholder="$t('entryEdit.比如写一_5tv8u')"
+        ></textarea>
+        <div v-if="aiDraftErr" class="text-sm text-red-600">{{ aiDraftErr }}</div>
+        <div v-if="aiDraftPreview.title || aiDraftPreview.body" class="border rounded p-3 text-sm space-y-2 max-h-48 overflow-auto bg-ink-50/40">
+          <div v-if="aiDraftPreview.title" class="font-medium">{{ aiDraftPreview.title }}</div>
+          <div class="whitespace-pre-wrap text-ink-600">{{ aiDraftPreview.body }}</div>
+        </div>
+        <button class="btn-primary w-full" :disabled="aiDraftBusy || !aiDraftBrief.trim()" @click="runAiDraft">
+          {{ aiDraftBusy ? $t('entryEdit.生成中_7bz4x') : $t('entryEdit.开始生成_2hk6y') }}
+        </button>
+        <button class="btn-ghost w-full" :disabled="aiDraftBusy" @click="aiDraftOpen = false">
+          {{ $t('entryEdit.先手动填写') }}
+        </button>
+      </div>
+    </div>
   </div>
 </template>

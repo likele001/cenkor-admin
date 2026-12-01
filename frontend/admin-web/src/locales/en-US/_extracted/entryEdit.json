@@ -1,4 +1,5 @@
 {
+  "先手动填写": "Fill manually first",
   "text_1aztzu": "← Back",
   "加载中_b0k5km": "Loading…",
   "标题_ij5d": "Title",
@@ -57,5 +58,10 @@
   "保存中_agdrec": "Saving…",
   "创建_ehj3": "Create",
   "保存_e32z": "Save",
-  "text_dws0a5": "(no body)"
+  "text_dws0a5": "(no body)",
+  "AI起草_k2m9p": "AI Draft",
+  "一句话生_3nq7r": "Describe it in one sentence and get a full draft. It is saved as a draft and opened in the editor.",
+  "比如写一_5tv8u": "e.g. Write an 800-word case study about our factory digitalization, professional tone",
+  "生成中_7bz4x": "Generating…",
+  "开始生成_2hk6y": "Generate"
 }

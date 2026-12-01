@@ -464,6 +464,10 @@ onUnmounted(() => {
     </header>
 
     <main class="max-w-7xl mx-auto px-6 py-8">
+      <div class="mb-6 text-sm text-ink-600 bg-white border border-ink-200 rounded-xl px-4 py-3 flex items-center justify-between gap-3">
+        <span>{{ $t('aiWorkbench.已有条目想_7yt3k') }}</span>
+        <router-link to="/cms/entries" class="font-medium whitespace-nowrap text-ink-900 hover:underline">{{ $t('aiWorkbench.去内容管理_h2n8q') }}</router-link>
+      </div>
       <div
         v-if="aiUnavailable"
         class="mb-6 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3"

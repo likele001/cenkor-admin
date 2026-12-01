@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 const { t } = useI18n()
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '@/lib/api'
+import { getSiteId, onSiteChange } from '@/lib/site'
 
 interface ParamSpec {
   key: string
@@ -59,6 +60,7 @@ interface Provider {
   enabled: boolean
   remark: string | null
   is_builtin: boolean
+  site_id: number | null
   bound_capabilities: string[]
   last_test_at: string | null
   last_test_ok: boolean | null
@@ -132,11 +134,53 @@ async function loadOverview() {
   overview.value = data
 }
 
+/* ---------------- 当前站点默认模型（SiteConfig ai.default_model） ---------------- */
+
+const siteId = ref<number | null>(getSiteId())
+const siteModel = ref('')
+const siteModelBusy = ref(false)
+const siteModelSaving = ref(false)
+const siteModelErr = ref('')
+
+async function loadSiteSettings() {
+  if (!siteId.value) {
+    siteModel.value = ''
+    return
+  }
+  siteModelBusy.value = true
+  siteModelErr.value = ''
+  try {
+    const { data } = await api.get(`/api/v1/cms/sites/${siteId.value}/ai/settings`)
+    siteModel.value = data.default_model ?? ''
+  } catch (e: any) {
+    siteModelErr.value = e?.response?.data?.detail || '站点 AI 配置读取失败'
+  } finally {
+    siteModelBusy.value = false
+  }
+}
+
+async function saveSiteModel() {
+  if (!siteId.value) return
+  siteModelSaving.value = true
+  siteModelErr.value = ''
+  try {
+    await api.put(`/api/v1/cms/sites/${siteId.value}/ai/settings`, {
+      default_model: siteModel.value.trim() || null,
+    })
+    await loadSiteSettings()
+  } catch (e: any) {
+    const detail = e?.response?.data?.detail
+    siteModelErr.value = typeof detail === 'string' ? detail : '保存失败'
+  } finally {
+    siteModelSaving.value = false
+  }
+}
+
 async function loadAll() {
   loading.value = true
   error.value = ''
   try {
-    await Promise.all([loadCapabilities(), loadProviders(), loadOverview()])
+    await Promise.all([loadCapabilities(), loadProviders(), loadOverview(), loadSiteSettings()])
   } catch (e: any) {
     error.value = e?.response?.data?.detail || e.message || t("dashboard.loadFailed")
   } finally {
@@ -254,12 +298,14 @@ const form = ref({
   enabled: true,
   remark: '',
   extra_headers_text: '',
+  site_id: null as number | null,
 })
 
 const testingProvider = ref<number | null>(null)
 const providerTestResult = ref<Record<number, { ok: boolean; detail: string; latency_ms: number; models?: string[] }>>({})
 
 function openCreate() {
+  form.value.site_id = null
   editingProvider.value = null
   form.value = {
     slug: '',
@@ -272,6 +318,7 @@ function openCreate() {
     enabled: true,
     remark: '',
     extra_headers_text: '',
+    site_id: null as number | null,
   }
   showForm.value = true
   loadPresets()
@@ -293,6 +340,7 @@ function openEdit(p: Provider) {
     extra_headers_text: Object.entries(p.extra_headers || {})
       .map(([k, v]) => `${k}: ${v}`)
       .join('\n'),
+    site_id: p.site_id ?? null,
   }
   showForm.value = true
   loadPresets()
@@ -345,6 +393,7 @@ async function saveProvider() {
         extra_headers: headers,
       }
       if (form.value.api_key.trim()) body.api_key = form.value.api_key.trim()
+      if (form.value.site_id != null) body.site_id = form.value.site_id
       await api.patch(`/api/v1/cms/ai/providers/${editingProvider.value.id}`, body)
     } else {
       await api.post('/api/v1/cms/ai/providers', {
@@ -358,6 +407,7 @@ async function saveProvider() {
         enabled: form.value.enabled,
         remark: form.value.remark || null,
         extra_headers: headers,
+        site_id: form.value.site_id,
       })
     }
     showForm.value = false
@@ -407,7 +457,14 @@ function fmtTime(value: string | null): string {
   return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-onMounted(loadAll)
+onMounted(() => {
+  loadAll()
+  const off = onSiteChange((id) => {
+    siteId.value = id
+    loadSiteSettings()
+  })
+  onUnmounted(off)
+})
 </script>
 
 <template>
@@ -461,6 +518,38 @@ onMounted(loadAll)
         </p>
         <p v-if="overview?.registry_error" class="mt-3 text-xs text-red-600">
           {{ $t('aiSettings.配置加载_14s7gw') }}{{ overview.registry_error }}
+        </p>
+      </div>
+
+      <!-- 当前站点默认模型：SiteConfig ai.default_model，运行时覆盖全局 provider 绑定的模型名 -->
+      <div class="card mb-6">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0">
+            <h2 class="text-sm font-semibold text-ink-900">当前站点默认模型</h2>
+            <p class="mt-0.5 text-xs text-ink-400">
+              {{ siteId ? `站点 #${siteId} 生效` : '未选择站点（不配置则用全局绑定模型）' }}
+            </p>
+          </div>
+          <div v-if="siteId" class="flex items-center gap-2 min-w-0">
+            <input
+              v-model="siteModel"
+              class="input text-sm w-72 max-w-full"
+              placeholder="留空 = 用全局绑定模型，例如 gpt-4o-mini"
+              :disabled="siteModelBusy || siteModelSaving"
+            />
+            <button
+              class="btn btn-primary text-sm shrink-0"
+              :disabled="siteModelBusy || siteModelSaving"
+              @click="saveSiteModel"
+            >
+              {{ siteModelSaving ? '保存中…' : '保存' }}
+            </button>
+          </div>
+        </div>
+        <p v-if="siteModelErr" class="mt-2 text-xs text-red-600">{{ siteModelErr }}</p>
+        <p v-if="siteId && siteModel && !siteModelErr" class="mt-2 text-xs text-ink-500">
+          当前站调用能力时将用 <code class="font-mono bg-ink-100 px-1 py-0.5 rounded">{{ siteModel }}</code>
+          覆盖全局 provider 绑定的模型名；不影响其他站点。
         </p>
       </div>
 
@@ -732,7 +821,13 @@ onMounted(loadAll)
               <tbody>
                 <tr v-for="p in providers" :key="p.id" class="border-b border-ink-100 last:border-0 align-top">
                   <td class="px-4 py-3">
-                    <div class="font-medium text-ink-900">{{ p.name }}</div>
+                    <div class="flex items-center gap-1.5">
+                      <div class="font-medium text-ink-900">{{ p.name }}</div>
+                      <span
+                        class="text-[10px] px-1.5 py-0.5 rounded"
+                        :class="p.site_id ? 'bg-amber-100 text-amber-700' : 'bg-ink-100 text-ink-500'"
+                      >{{ p.site_id ? `站点 #${p.site_id}` : '全局' }}</span>
+                    </div>
                     <div class="text-xs text-ink-400 font-mono">{{ p.slug }} · {{ p.kind }}</div>
                   </td>
                   <td class="px-4 py-3">

@@ -53,6 +53,7 @@ interface Site {
   site_mode: string
   status: string
   sort: number
+  geo: { city?: string | null; district?: string | null; area?: string | null } | null
   stats: Stats
 }
 
@@ -66,7 +67,9 @@ const currentId = ref<number | null>(getSiteId())
 const showForm = ref(false)
 const editingId = ref<number | null>(null)
 const saving = ref(false)
-const form = reactive({ key: '', name: '', domain: '', locale: 'zh-CN', sort: 0 })
+const form = reactive({ key: '', name: '', domain: '', locale: 'zh-CN', sort: 0, theme: 'default' })
+const geoForm = reactive({ city: '', district: '', area: '' })
+const themeOptions = ref<{ theme: string; name: string }[]>([])
 
 // 域名绑定状态面板
 const domOpen = ref(false)
@@ -204,6 +207,57 @@ async function saveFeatures() {
   }
 }
 
+// 站点级 AI 配置（月度成本上限；留空 = 用全局配置）
+const quotaOpen = ref(false)
+const quotaSite = ref<Site | null>(null)
+const quotaSaving = ref(false)
+const quotaLimit = ref('')
+
+async function openAiQuota(s: Site) {
+  quotaSite.value = s
+  quotaOpen.value = true
+  error.value = ''
+  try {
+    const { data } = await api.get(`/api/v1/cms/sites/${s.id}/ai/settings`)
+    quotaLimit.value =
+      data.monthly_cost_limit === null || data.monthly_cost_limit === undefined
+        ? ''
+        : String(data.monthly_cost_limit)
+  } catch (e: any) {
+    error.value = e?.response?.data?.detail || 'AI 配置加载失败'
+    quotaOpen.value = false
+  }
+}
+
+async function saveAiQuota() {
+  if (!quotaSite.value) return
+  quotaSaving.value = true
+  error.value = ''
+  try {
+    const raw = quotaLimit.value.trim()
+    if (raw !== '') {
+      const v = Number(raw)
+      if (Number.isNaN(v) || v < 0) {
+        error.value = '请输入非负数金额'
+        return
+      }
+      await api.put(`/api/v1/cms/sites/${quotaSite.value.id}/ai/settings`, {
+        monthly_cost_limit: v,
+      })
+    } else {
+      // 留空 = 清除站级配置，回退全局
+      await api.put(`/api/v1/cms/sites/${quotaSite.value.id}/ai/settings`, {})
+    }
+    quotaOpen.value = false
+    notice.value = 'AI 月度成本上限已保存'
+  } catch (e: any) {
+    const detail = e?.response?.data?.detail
+    error.value = typeof detail === 'string' ? detail : '保存失败'
+  } finally {
+    quotaSaving.value = false
+  }
+}
+
 async function load() {
   loading.value = true
   error.value = ''
@@ -219,7 +273,8 @@ async function load() {
 
 function openCreate() {
   editingId.value = null
-  Object.assign(form, { key: '', name: '', domain: '', locale: 'zh-CN', sort: sites.value.length })
+  Object.assign(form, { key: '', name: '', domain: '', locale: 'zh-CN', sort: sites.value.length, theme: 'default' })
+  Object.assign(geoForm, { city: '', district: '', area: '' })
   showForm.value = true
 }
 
@@ -232,6 +287,8 @@ function openEdit(s: Site) {
     locale: s.locale || 'zh-CN',
     sort: s.sort ?? 0,
   })
+  const g = s.geo || {}
+  Object.assign(geoForm, { city: g.city || '', district: g.district || '', area: g.area || '' })
   showForm.value = true
 }
 
@@ -246,12 +303,19 @@ async function save() {
       domain: form.domain.trim() || null,
       locale: form.locale.trim() || 'zh-CN',
       sort: Number(form.sort) || 0,
+      geo: {
+        city: geoForm.city.trim() || null,
+        district: geoForm.district.trim() || null,
+        area: geoForm.area.trim() || null,
+      },
     }
     if (editingId.value) {
       await api.put(`/api/v1/cms/sites/${editingId.value}`, payload)
       notice.value = t("sites.已保存_e5ggd")
     } else {
       payload.key = form.key.trim()
+      // 新站主题随创建一起写入 Site.settings；不选则用 default。
+      payload.settings = { 'cms.theme': form.theme || 'default' }
       await api.post('/api/v1/cms/sites', payload)
       notice.value = t('sites.站点已创_16uqkf')
     }
@@ -287,7 +351,31 @@ function enter(s: Site) {
   router.push('/')
 }
 
-onMounted(load)
+async function loadThemes() {
+  if (themeOptions.value.length) return
+  try {
+    const { data } = await api.get<{ items: { theme: string; name: string }[] }>(
+      '/api/v1/cms/templates/themes',
+    )
+    themeOptions.value = (data.items || []).map((t) => ({ theme: t.theme, name: t.name }))
+  } catch {
+    // 主题列表拿不到也不能挡住建站，至少保留 default。
+    themeOptions.value = []
+  }
+  if (!themeOptions.value.length) {
+    themeOptions.value = [
+      { theme: 'default', name: 'Default' },
+      { theme: 'blog', name: 'Blog' },
+      { theme: 'corporate', name: 'Corporate' },
+      { theme: 'landing', name: 'Landing' },
+    ]
+  }
+}
+
+onMounted(() => {
+  load()
+  loadThemes()
+})
 </script>
 
 <template>
@@ -344,6 +432,7 @@ onMounted(load)
               <button class="text-sky-600 hover:underline" @click="enter(s)">{{ t("sites.进入_owyy") }}</button>
               <button class="text-ink-600 hover:underline" @click="openDomain(s)">{{ t("sites.域名状态_bfuuft") }}</button>
               <button class="text-ink-600 hover:underline" @click="openFeatures(s)">{{ t("sites.开关_gltf") }}</button>
+              <button class="text-ink-600 hover:underline" @click="openAiQuota(s)">AI 配额</button>
               <button class="text-ink-600 hover:underline" @click="openEdit(s)">{{ t("sites.edit") }}</button>
               <button class="text-red-600 hover:underline" @click="remove(s)">{{ t("sites.delete") }}</button>
             </td>
@@ -365,6 +454,11 @@ onMounted(load)
           <label class="block text-sm text-ink-600">{{ t("sites.绑定域名_gdo4af") }}
             <input v-model="form.domain" class="input mt-1 text-sm" :placeholder="t('sites.例如_1697yh')" />
           </label>
+          <label v-if="!editingId" class="block text-sm text-ink-600">{{ t("sites.站点模板_9k2m4x") }}
+            <select v-model="form.theme" class="input mt-1 text-sm">
+              <option v-for="opt in themeOptions" :key="opt.theme" :value="opt.theme">{{ opt.name }}</option>
+            </select>
+          </label>
           <div class="grid grid-cols-2 gap-2">
             <label class="block text-sm text-ink-600">{{ t("sites.语言_ok37") }}
               <input v-model="form.locale" class="input mt-1 text-sm" placeholder="zh-CN" />
@@ -373,8 +467,21 @@ onMounted(load)
               <input v-model.number="form.sort" type="number" class="input mt-1 text-sm" />
             </label>
           </div>
+          <div class="grid grid-cols-3 gap-2 pt-1">
+            <label class="block text-sm text-ink-600">城市（GEO）
+              <input v-model="geoForm.city" class="input mt-1 text-sm" placeholder="上海" />
+            </label>
+            <label class="block text-sm text-ink-600">区县
+              <input v-model="geoForm.district" class="input mt-1 text-sm" placeholder="浦东" />
+            </label>
+            <label class="block text-sm text-ink-600">区域
+              <input v-model="geoForm.area" class="input mt-1 text-sm" placeholder="陆家嘴" />
+            </label>
+          </div>
+          <p class="text-xs text-ink-400">城市分站填 GEO 后，llms.txt 会带上服务地区描述，便于答案引擎按城市召回。</p>
         </div>
         <p class="text-xs text-ink-400">{{ t("sites.类型_p0upab") }}</p>
+        <p v-if="!editingId" class="text-xs text-ink-400">{{ t("sites.模板提示_7p3q5r") }}</p>
         <div class="flex justify-end gap-2 pt-1">
           <button class="btn text-sm" @click="showForm = false">{{ t("sites.cancel") }}</button>
           <button class="btn btn-primary text-sm" :disabled="saving" @click="save">{{ saving ? t('sites.保存中_agdrec') : t('sites.保存_e32z') }}</button>
@@ -495,6 +602,30 @@ onMounted(load)
         <div class="flex justify-end gap-2 pt-1">
           <button class="btn text-sm" @click="featOpen = false">{{ t("sites.cancel") }}</button>
           <button class="btn btn-primary text-sm" :disabled="featSaving" @click="saveFeatures">{{ featSaving ? t('sites.保存中_agdrec') : t('sites.保存_e32z') }}</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="quotaOpen" class="fixed inset-0 z-40 bg-black/30 flex items-center justify-center p-4" @click.self="quotaOpen = false">
+      <div class="bg-white rounded-lg shadow-lg w-full max-w-md p-5 space-y-3">
+        <h2 class="font-semibold text-ink-900">AI 配置 · {{ quotaSite?.name }}</h2>
+        <p class="text-xs text-ink-400">
+          月度成本上限：留空表示用全局配置（AI_MONTHLY_COST_LIMIT_CNY）；
+          超限后本站 AI 写操作返回 429，不影响其他站点。
+        </p>
+        <label class="block text-sm text-ink-600">AI 月度成本上限（元）
+          <input
+            v-model="quotaLimit"
+            type="number"
+            min="0"
+            step="0.01"
+            class="input mt-1 text-sm"
+            placeholder="留空 = 全局默认"
+          />
+        </label>
+        <div class="flex justify-end gap-2 pt-1">
+          <button class="btn text-sm" @click="quotaOpen = false">{{ t("sites.cancel") }}</button>
+          <button class="btn btn-primary text-sm" :disabled="quotaSaving" @click="saveAiQuota">{{ quotaSaving ? t('sites.保存中_agdrec') : t('sites.保存_e32z') }}</button>
         </div>
       </div>
     </div>

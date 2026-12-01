@@ -114,8 +114,12 @@ function onPageChange(p: number) {
   loadEntries()
 }
 
-function newEntry() {
-  router.push({ name: 'cms-entry-new', query: { ct: selectedCtKey.value || contentTypes.value[0]?.key || '' } })
+function newEntry(mode: 'ai' | 'manual' = 'ai') {
+  const ct = selectedCtKey.value || contentTypes.value[0]?.key || ''
+  router.push({
+    name: 'cms-entry-new',
+    query: mode === 'manual' ? { ct, manual: '1' } : { ct, ai: '1' },
+  })
 }
 
 function editEntry(e: Entry) {
@@ -270,7 +274,8 @@ onMounted(async () => {
           <option value="">{{ t("entryList.全部类型_avglbk") }}</option>
           <option v-for="ct in contentTypes" :key="ct.key" :value="ct.key">{{ ct.icon }} {{ ct.name }}</option>
         </select>
-        <button class="btn-primary" @click="newEntry">{{ t('entryList.text_y2oa4s') }}</button>
+        <button class="btn-ghost" @click="newEntry('manual')">{{ t('entryList.text_y2oa4s') }}</button>
+        <button class="btn-primary" @click="newEntry('ai')">✨ {{ t('entryList.aiDraftNew') }}</button>
       </div>
     </div>
 

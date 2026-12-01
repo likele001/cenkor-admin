@@ -49,6 +49,26 @@ interface UsageItem {
   models: ModelCost[]
 }
 
+interface AppRow {
+  app_key: string
+  calls: number
+  tokens: number
+  cost: number
+  avg_latency_ms: number
+  trend: Record<string, number>
+}
+
+interface SiteRow {
+  site_id: number
+  site_name: string
+  site_key: string
+  month_calls: number
+  month_tokens: number
+  month_cost: number
+  avg_latency_ms: number
+  trend: Record<string, number>
+}
+
 interface TrendPoint {
   date: string
   calls: number
@@ -306,6 +326,91 @@ async function load() {
   } finally {
     loading.value = false
   }
+  await loadApps()
+  await loadSites()
+}
+
+/** 按应用/站用量：独立接口，失败不阻塞主表 */
+const appRows = ref<AppRow[]>([])
+const appErr = ref('')
+const appBusy = ref(false)
+const appSortKey = ref<'calls' | 'tokens' | 'cost'>('cost')
+
+async function loadApps() {
+  appBusy.value = true
+  appErr.value = ''
+  try {
+    const { data } = await api.get<{ apps: AppRow[]; total_apps: number }>(
+      '/api/v1/cms/ai/usage/apps',
+      { params: { days: days.value } },
+    )
+    appRows.value = data.apps ?? []
+  } catch (e: any) {
+    appErr.value = e?.response?.data?.detail || e?.message || '按应用/站明细加载失败'
+  } finally {
+    appBusy.value = false
+  }
+}
+
+const sortedApps = computed(() =>
+  [...appRows.value].sort((a, b) => {
+    const ka = a[appSortKey.value] ?? 0
+    const kb = b[appSortKey.value] ?? 0
+    return ka > kb ? -1 : ka < kb ? 1 : 0
+  }),
+)
+
+/** 按站点聚合（跨站）：独立接口，失败不阻塞主表 */
+const siteRows = ref<SiteRow[]>([])
+const siteErr = ref('')
+const siteBusy = ref(false)
+const siteSortKey = ref<'month_calls' | 'month_tokens' | 'month_cost'>('month_cost')
+
+async function loadSites() {
+  siteBusy.value = true
+  siteErr.value = ''
+  try {
+    const { data } = await api.get<{ sites: SiteRow[] }>('/api/v1/cms/ai/usage/sites')
+    siteRows.value = data.sites ?? []
+  } catch (e: any) {
+    siteErr.value = e?.response?.data?.detail || e?.message || '按站点聚合加载失败'
+  } finally {
+    siteBusy.value = false
+  }
+}
+
+const sortedSites = computed(() =>
+  [...siteRows.value].sort((a, b) => {
+    const ka = a[siteSortKey.value] ?? 0
+    const kb = b[siteSortKey.value] ?? 0
+    return ka > kb ? -1 : ka < kb ? 1 : 0
+  }),
+)
+
+function siteTrendPreview(s: SiteRow): string {
+  const keys = Object.keys(s.trend || {}).sort()
+  if (!keys.length) return '—'
+  const latest = keys[keys.length - 1]
+  const prev = keys[keys.length - 2]
+  const cur = s.trend[latest] ?? 0
+  const last = prev === undefined ? null : (s.trend[prev] ?? 0)
+  if (last === null) return `最近 ${cur} 次`
+  const delta = cur - last
+  if (delta >= 0) return `最近 ${cur} 次（较前日 +${delta}）`
+  return `最近 ${cur} 次（较前日 ${delta}）`
+}
+
+function appTrendPreview(a: AppRow): string {
+  const keys = Object.keys(a.trend || {}).sort()
+  if (!keys.length) return '—'
+  const latest = keys[keys.length - 1]
+  const prev = keys[keys.length - 2]
+  const cur = a.trend[latest] ?? 0
+  const last = prev === undefined ? null : (a.trend[prev] ?? 0)
+  if (last === null) return `最近 ${cur} 次`
+  const delta = cur - last
+  if (delta >= 0) return `最近 ${cur} 次（较前日 +${delta}）`
+  return `最近 ${cur} 次（较前日 ${delta}）`
 }
 
 // ---- 单价维护 ----
@@ -658,6 +763,131 @@ onMounted(load)
               <span v-if="showDate(i, data.trend.length)">{{ d.date.slice(5) }}</span>
             </div>
           </div>
+        </div>
+      </div>
+
+      <!-- 按应用/站 -->
+      <div class="card">
+        <div class="flex items-center gap-3 flex-wrap mb-3">
+          <h2 class="text-sm font-semibold text-ink-900">按应用/站</h2>
+          <span class="text-xs text-ink-400">
+            共 {{ appRows.length }} 个应用 · 回答「哪个功能在烧钱」
+          </span>
+          <div class="ml-auto flex items-center gap-1 text-xs">
+            <span class="text-ink-400 mr-1">排序</span>
+            <button
+              v-for="s in [
+                { k: 'calls', label: '调用' },
+                { k: 'tokens', label: 'token' },
+                { k: 'cost', label: '金额' },
+              ]"
+              :key="s.k"
+              class="px-2 py-1 rounded border transition"
+              :class="appSortKey === (s.k as any)
+                ? 'bg-ink-900 text-white border-ink-900'
+                : 'bg-white text-ink-600 border-ink-200 hover:bg-ink-50'"
+              @click="appSortKey = s.k as any"
+            >{{ s.label }}</button>
+          </div>
+        </div>
+
+        <div v-if="appErr" class="py-6 text-center text-sm text-ink-400">{{ appErr }}</div>
+        <div v-else-if="!appBusy && !sortedApps.length" class="py-10 text-center text-sm text-ink-400">
+          暂无带应用标记的调用（调用方未传 app_key 的记录归入 _other）
+        </div>
+
+        <div v-else class="overflow-x-auto">
+          <table class="w-full text-sm">
+            <thead>
+              <tr class="text-xs text-ink-400 border-b border-ink-100">
+                <th class="text-left font-normal py-2 pr-3">应用</th>
+                <th class="text-right font-normal py-2 px-2 whitespace-nowrap">调用</th>
+                <th class="text-right font-normal py-2 px-2 whitespace-nowrap">token</th>
+                <th class="text-right font-normal py-2 px-2 whitespace-nowrap">成本</th>
+                <th class="text-right font-normal py-2 px-2 whitespace-nowrap">平均延迟</th>
+                <th class="text-left font-normal py-2 pl-3">近端趋势</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="a in sortedApps"
+                :key="a.app_key"
+                class="border-b border-ink-50 last:border-0"
+              >
+                <td class="py-2 pr-3 font-mono text-[13px]">{{ a.app_key }}</td>
+                <td class="py-2 px-2 text-right tabular-nums">{{ a.calls }}</td>
+                <td class="py-2 px-2 text-right tabular-nums">{{ a.tokens.toLocaleString() }}</td>
+                <td class="py-2 px-2 text-right tabular-nums">{{ currencySymbol(data.currency) }}{{ fmtMoney(a.cost) }}</td>
+                <td class="py-2 px-2 text-right tabular-nums">{{ a.avg_latency_ms }} ms</td>
+                <td class="py-2 pl-3 text-[13px] text-ink-500">{{ appTrendPreview(a) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 按站点聚合（跨站）：站群运营看「哪个站烧钱」 -->
+      <div class="card">
+        <div class="flex items-center gap-3 flex-wrap mb-3">
+          <h2 class="text-sm font-semibold text-ink-900">按站点（跨站）</h2>
+          <span class="text-xs text-ink-400">
+            共 {{ siteRows.length }} 个站点 · 回答「哪个站在烧钱」
+          </span>
+          <div class="ml-auto flex items-center gap-1 text-xs">
+            <span class="text-ink-400 mr-1">排序</span>
+            <button
+              v-for="s in [
+                { k: 'month_calls', label: '调用' },
+                { k: 'month_tokens', label: 'token' },
+                { k: 'month_cost', label: '金额' },
+              ]"
+              :key="s.k"
+              class="px-2 py-1 rounded border transition"
+              :class="siteSortKey === (s.k as any)
+                ? 'bg-ink-900 text-white border-ink-900'
+                : 'bg-white text-ink-600 border-ink-200 hover:bg-ink-50'"
+              @click="siteSortKey = s.k as any"
+            >{{ s.label }}</button>
+          </div>
+        </div>
+
+        <div v-if="siteErr" class="py-6 text-center text-sm text-ink-400">{{ siteErr }}</div>
+        <div v-else-if="!siteBusy && !sortedSites.length" class="py-10 text-center text-sm text-ink-400">
+          暂无站点用量记录
+        </div>
+
+        <div v-else class="overflow-x-auto">
+          <table class="w-full text-sm">
+            <thead>
+              <tr class="text-xs text-ink-400 border-b border-ink-100">
+                <th class="text-left font-normal py-2 pr-3">站点</th>
+                <th class="text-right font-normal py-2 px-2 whitespace-nowrap">本月调用</th>
+                <th class="text-right font-normal py-2 px-2 whitespace-nowrap">本月 token</th>
+                <th class="text-right font-normal py-2 px-2 whitespace-nowrap">本月成本</th>
+                <th class="text-right font-normal py-2 px-2 whitespace-nowrap">平均延迟</th>
+                <th class="text-left font-normal py-2 pl-3">近端趋势</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="s in sortedSites"
+                :key="s.site_id"
+                class="border-b border-ink-50 last:border-0"
+              >
+                <td class="py-2 pr-3">
+                  <span class="text-ink-900">{{ s.site_name }}</span>
+                  <span class="ml-1.5 text-[10px] text-ink-300 font-mono">{{ s.site_key }}</span>
+                </td>
+                <td class="py-2 px-2 text-right tabular-nums">{{ s.month_calls.toLocaleString() }}</td>
+                <td class="py-2 px-2 text-right tabular-nums">{{ s.month_tokens.toLocaleString() }}</td>
+                <td class="py-2 px-2 text-right tabular-nums">
+                  <span class="text-ink-900">{{ currencySymbol(data.currency) }}{{ fmtMoney(s.month_cost) }}</span>
+                </td>
+                <td class="py-2 px-2 text-right tabular-nums">{{ s.avg_latency_ms ? fmtMs(s.avg_latency_ms) : '—' }}</td>
+                <td class="py-2 pl-3 text-[13px] text-ink-500">{{ siteTrendPreview(s) }}</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
 
