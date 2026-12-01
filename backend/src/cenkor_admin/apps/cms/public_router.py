@@ -198,6 +198,17 @@ def _build_json_ld(item: dict, *, url: str | None = None, kind: str = "article")
         ld["image"] = image if isinstance(image, str) else image[0]
     if item.get("published_at"):
         ld["datePublished"] = item["published_at"]
+    # GEO：关键词与栏目归属，帮助生成式引擎判断主题
+    keywords = seo.get("keywords") or []
+    if isinstance(keywords, str):
+        keywords = [k for k in re.split(r"[,，;；]", keywords) if k.strip()]
+    if keywords:
+        ld["keywords"] = ", ".join(str(k).strip() for k in keywords if str(k).strip())
+    category = item.get("category")
+    if isinstance(category, dict):
+        category = category.get("name")
+    if category:
+        ld["articleSection"] = str(category)[:80]
     if url:
         ld["url"] = url
     # 正文有 <video> 时补 VideoObject：schema.org 的 Article 支持 video 属性，
@@ -1119,6 +1130,17 @@ async def _render_page_html(
         ld["dateModified"] = upd.isoformat() if hasattr(upd, "isoformat") else str(upd)
     ld["publisher"] = {"@type": "Organization", "name": site_name, "url": base}
     ld["mainEntityOfPage"] = {"@type": "WebPage", "@id": canonical}
+    # GEO：作者（有条目作者用作者名，否则用站点名兜底）
+    author_name = item.get("author")
+    if isinstance(author_name, dict):
+        author_name = author_name.get("name")
+    ld["author"] = {"@type": "Person", "name": str(author_name or site_name)}
+    # meta keywords：与 JSON-LD 同源，取 seo.keywords
+    seo_meta = item.get("seo") or {}
+    kw = seo_meta.get("keywords") or []
+    if isinstance(kw, str):
+        kw = [k for k in re.split(r"[,，;；]", kw) if k.strip()]
+    keywords_text = ", ".join(str(k).strip() for k in kw if str(k).strip())
     # 提前闭合 </script> 会截断页面
     ld_json = _json.dumps(ld, ensure_ascii=False).replace("</", "<\\/")
 
@@ -1150,6 +1172,7 @@ async def _render_page_html(
             "video": og_video,
         },
         "json_ld": ld_json,
+        "keywords": keywords_text,
         "published_at": pub_iso,
         "published_text": pub_text,
         "updated_at": upd.isoformat() if hasattr(upd, "isoformat") else (str(upd) if upd else None),

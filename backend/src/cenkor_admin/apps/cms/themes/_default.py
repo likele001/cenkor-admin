@@ -78,7 +78,8 @@ LAYOUT = """<!DOCTYPE html>
 </html>
 """
 
-META_PARTIAL = """<meta property="og:type" content="{{ page.og.type }}">
+META_PARTIAL = """{% if page.keywords %}<meta name="keywords" content="{{ page.keywords }}">
+{% endif %}<meta property="og:type" content="{{ page.og.type }}">
 <meta property="og:site_name" content="{{ page.og.site_name }}">
 <meta property="og:title" content="{{ page.og.title }}">
 <meta property="og:description" content="{{ page.og.description }}">
