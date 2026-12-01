@@ -16,14 +16,14 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
 from loguru import logger
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cenkor_admin.api.deps import get_current_user
@@ -46,7 +46,7 @@ from cenkor_admin.apps.cms.ai.internal_link import (
 )
 from cenkor_admin.apps.cms.ai.landing_router import router as landing_router
 from cenkor_admin.apps.cms.ai.memory_router import router as memory_router
-from cenkor_admin.apps.cms.ai.models import CmsAiPrice
+from cenkor_admin.apps.cms.ai.models import CmsAiGeneration, CmsAiPrice
 from cenkor_admin.apps.cms.ai.prompt_router import router as prompt_router
 from cenkor_admin.apps.cms.ai.redistribute import CHANNELS, channels_meta, redistribute_entry
 from cenkor_admin.apps.cms.ai.schema_impact import content_type_impact, field_impact
@@ -98,6 +98,54 @@ async def _require_ai(db: AsyncSession) -> None:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"AI 未配置（{reason}）：请在后台「AI 设置」里绑定服务商与模型",
         )
+
+    # 月度成本闸门：超限就不让再发起写操作。读接口（用量/台账）不设限，
+    # 否则运营连「钱花到哪了」都看不到。
+    # 站级优先：本站 SiteConfig('ai.monthly_cost_limit') 配了就用它，
+    # 没配回退全局 settings.AI_MONTHLY_COST_LIMIT_CNY。超限只拦本站，
+    # 其他站的 AI 写操作不受影响。
+    from cenkor_admin.core.config import get_settings
+
+    sid = current_site_id()
+    limit: float | None = None
+    if sid is not None:
+        cfg = (
+            await db.execute(
+                select(SiteConfig).where(
+                    SiteConfig.site_id == sid,
+                    SiteConfig.key == "ai.monthly_cost_limit",
+                )
+            )
+        ).scalar_one_or_none()
+        if cfg is not None and cfg.value is not None:
+            try:
+                limit = float(cfg.value)
+            except (TypeError, ValueError):
+                limit = None
+    if limit is None:
+        limit = float(get_settings().AI_MONTHLY_COST_LIMIT_CNY or 0)
+    if limit > 0:
+        month_start = datetime.now(timezone(timedelta(hours=8))).replace(
+            day=1, hour=0, minute=0, second=0, microsecond=0
+        )
+        spent_q = select(func.coalesce(func.sum(CmsAiGeneration.cost), 0)).where(
+            CmsAiGeneration.created_at >= month_start,
+            CmsAiGeneration.status == "ok",
+        )
+        if sid is not None:
+            spent_q = spent_q.where(CmsAiGeneration.site_id == sid)
+        spent = (await db.execute(spent_q)).scalar() or 0
+        if float(spent) >= limit:
+            logger.warning(
+                "cms.ai.quota_exceeded site={} spent={} limit={}", sid, spent, limit
+            )
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    f"本月 AI 成本已达上限（¥{float(spent):.2f} / ¥{limit:.2f}），"
+                    "已暂停 AI 写操作；请调高上限或下月再用"
+                ),
+            )
 
 
 def _map_llm_error(exc: Exception) -> HTTPException:
@@ -596,6 +644,7 @@ async def health_report(
     limit: int = Query(default=100, ge=1, le=500, description="问题条目明细返回条数"),
     stale_days: int = Query(default=365, ge=30, le=3650, description="多少天未更新算陈旧"),
     thin_chars: int = Query(default=300, ge=50, le=5000, description="正文低于多少字算过薄"),
+    site_id: int | None = Query(default=None, ge=1, description="显式指定站点（站群报告用）；缺省为当前站"),
     db: AsyncSession = Depends(get_db),
     user: auth_models.User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -609,6 +658,20 @@ async def health_report(
     扫描全站，`limit` 只影响明细返回条数（否则分数会随分页漂移，
     同一站点两次刷新不一致）。效果维度需要埋点已有数据，否则 `perf_ready=false`。
     """
+    if site_id is not None:
+        # 站群视角：显式指定站点时 bypass 站点中间件（cms_entries 等是
+        # scoped 表，不 bypass 的话查询会被过滤成当前站，永远看不到别的站）。
+        from cenkor_admin.core.site_scope import site_scope_bypass
+
+        with site_scope_bypass():
+            return await site_health(
+                db,
+                site_id,
+                include_drafts=include_drafts,
+                limit=limit,
+                stale_days=stale_days,
+                thin_chars=thin_chars,
+            )
     sid = current_site_id() or 1
     return await site_health(
         db,
@@ -1036,6 +1099,171 @@ async def ai_usage(
         # 上一个等长窗口的总量，用于环比。没有它就只是一个孤零零的数字
         "prev": prev,
         **summary,
+    }
+
+
+@router.get("/usage/apps", summary="AI 用量 · 按应用/站（SKU）明细")
+async def ai_usage_apps(
+    days: int = Query(default=30, ge=1, le=365),
+    db: AsyncSession = Depends(get_db),
+    user: auth_models.User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """按站+应用双维度看调用数 / token / 成本 / 耗时，回答「哪个功能在烧钱」。
+
+    与 /usage 的月聚合不同：这里看最近 days 天，且给出每日趋势，
+    便于看某次发布后某个应用用量突然起飞。
+    """
+    from datetime import timedelta, timezone
+
+    from sqlalchemy import text as _text
+
+    sid = current_site_id() or 1
+    since = datetime.now(timezone(timedelta(hours=8))) - timedelta(days=days)
+    rows = (
+        await db.execute(
+            _text(
+                """
+                SELECT coalesce(params->>'app_key', '_other') AS app_key,
+                       count(*) AS calls,
+                       coalesce(sum(tokens_in + tokens_out), 0) AS tokens,
+                       coalesce(sum(cost), 0) AS cost,
+                       coalesce(avg(latency_ms), 0) AS avg_latency_ms,
+                       to_char(created_at, 'YYYY-MM-DD') AS day
+                  FROM cms_ai_generations
+                 WHERE site_id = :sid AND status = 'ok'
+                   AND created_at >= :since
+                 GROUP BY 1, 6 ORDER BY app_key, day
+                """
+            ),
+            {"sid": sid, "since": since},
+        )
+    ).all()
+
+    apps: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        key = r[0]
+        a = apps.setdefault(
+            key,
+            {"app_key": key, "calls": 0, "tokens": 0, "cost": 0.0, "avg_latency_ms": 0, "trend": {}},
+        )
+        a["calls"] += int(r[1])
+        a["tokens"] += int(r[2])
+        a["cost"] += float(r[3] or 0)
+        a["avg_latency_ms"] = max(a["avg_latency_ms"], int(r[4] or 0))
+        a["trend"][r[5]] = int(r[1])
+
+    return {
+        "days": days,
+        "total_apps": len(apps),
+        "apps": list(apps.values()),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 调用台账：按人 / 模型 / 类型 / 耗时筛选，回答「这次 AI 调用是谁、用哪个模型、
+# 花了多久、成没成」。用量接口只给聚合，出了问题时必须能下钻到单次记录。
+# ---------------------------------------------------------------------------
+def _gen_out(row: CmsAiGeneration) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "kind": row.kind,
+        "target": row.target,
+        "provider": row.provider,
+        "model": row.model,
+        "prompt_digest": row.prompt_digest,
+        "tokens_in": row.tokens_in,
+        "tokens_out": row.tokens_out,
+        "latency_ms": row.latency_ms,
+        "cost": float(row.cost) if row.cost is not None else None,
+        "currency": row.currency,
+        "status": row.status,
+        "error": row.error,
+        "created_by": row.created_by,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
+@router.get("/generations", summary="AI 调用台账（按人/模型/类型/耗时筛选）")
+async def ai_generations(
+    days: int = Query(default=30, ge=1, le=365),
+    created_by: int | None = Query(default=None),
+    model: str | None = Query(default=None),
+    kind: str | None = Query(default=None),
+    gen_status: str | None = Query(default=None, alias="status"),
+    min_latency_ms: int | None = Query(default=None, ge=0),
+    max_latency_ms: int | None = Query(default=None, ge=0),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+    user: auth_models.User = Depends(get_current_user),
+) -> dict[str, Any]:
+    since = datetime.now(timezone(timedelta(hours=8))) - timedelta(days=days)
+    conds: list[Any] = [CmsAiGeneration.created_at >= since]
+    if created_by is not None:
+        conds.append(CmsAiGeneration.created_by == created_by)
+    if model:
+        conds.append(CmsAiGeneration.model == model)
+    if kind:
+        conds.append(CmsAiGeneration.kind == kind)
+    if gen_status:
+        conds.append(CmsAiGeneration.status == gen_status)
+    if min_latency_ms is not None:
+        conds.append(CmsAiGeneration.latency_ms >= min_latency_ms)
+    if max_latency_ms is not None:
+        conds.append(CmsAiGeneration.latency_ms <= max_latency_ms)
+
+    total = (
+        await db.execute(select(func.count()).select_from(CmsAiGeneration).where(*conds))
+    ).scalar() or 0
+    rows = (
+        (
+            await db.execute(
+                select(CmsAiGeneration)
+                .where(*conds)
+                .order_by(CmsAiGeneration.id.desc())
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    # 按人 / 按模型的汇总，前端不用再拉全量自己算
+    by_user = [
+        {"created_by": r[0], "calls": r[1], "cost": float(r[2] or 0)}
+        for r in (
+            await db.execute(
+                select(
+                    CmsAiGeneration.created_by,
+                    func.count(),
+                    func.coalesce(func.sum(CmsAiGeneration.cost), 0),
+                )
+                .where(*conds)
+                .group_by(CmsAiGeneration.created_by)
+            )
+        ).all()
+    ]
+    by_model = [
+        {"model": r[0] or "", "calls": r[1], "avg_latency_ms": int(r[2] or 0)}
+        for r in (
+            await db.execute(
+                select(
+                    CmsAiGeneration.model,
+                    func.count(),
+                    func.coalesce(func.avg(CmsAiGeneration.latency_ms), 0),
+                )
+                .where(*conds)
+                .group_by(CmsAiGeneration.model)
+            )
+        ).all()
+    ]
+    return {
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "items": [_gen_out(r) for r in rows],
+        "by_user": by_user,
+        "by_model": by_model,
     }
 
 

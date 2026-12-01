@@ -169,6 +169,10 @@ class Settings(BaseSettings):
     AI_IMAGE_API_KEY: str = ""
     AI_IMAGE_MODEL: str = ""
 
+    # 月度 AI 成本上限（元）。按自然月（北京时间）统计 status=ok 的成本快照。
+    # 0 = 不限；达到上限后所有 AI 写操作返回 429，避免脚本跑飞打爆账单。
+    AI_MONTHLY_COST_LIMIT_CNY: float = 0.0
+
     # 后台可视化配置说明：
     # 以上 AI_* 是「环境变量兜底」路径。正式用法是在后台 AI 设置里添加服务商
     # 并按能力绑定模型，配置来源见 apps/cms/ai/registry.py（DB 优先，.env 兜底）。
