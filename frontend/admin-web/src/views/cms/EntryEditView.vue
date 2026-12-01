@@ -45,6 +45,10 @@ const form = ref({
   custom_fields: {} as Record<string, any>,
   category_id: null as number | null, status: 'draft', sort: 0,
   tag_ids: [] as number[],
+  // 发布时间：datetime-local 的字符串，保存时转成带时区的 ISO
+  published_at: '',
+  // SEO 元信息（摘要/关键词/OG/JSON-LD 类型），随条目一起保存
+  seo: {} as Record<string, any>,
   // 定时发布时间：datetime-local 的字符串，保存时转成带时区的 ISO
   scheduled_at: '',
   // 自定义固定地址：填了就用它，不再跟规则走（优先级最高）
@@ -166,6 +170,29 @@ const summaryFieldKey = computed(() => {
     (f) => /^(summary|excerpt|digest|abstract|description)$/i.test(f.field_key) || /摘要|简介|导语/.test(f.label),
   )
   return hit?.field_key || null
+})
+
+// 摘要：有独立摘要字段就写它，否则落到 seo.description
+const summaryText = computed({
+  get: () =>
+    summaryFieldKey.value
+      ? (form.value.custom_fields?.[summaryFieldKey.value] || '')
+      : (form.value.seo?.description || ''),
+  set: (v: string) => {
+    if (summaryFieldKey.value) form.value.custom_fields[summaryFieldKey.value] = v
+    else form.value.seo = { ...(form.value.seo || {}), description: v }
+  },
+})
+
+// 关键词：seo.keywords 数组 <-> 逗号分隔文本
+const keywordsText = computed({
+  get: () => (form.value.seo?.keywords || []).join(', '),
+  set: (v: string) => {
+    form.value.seo = {
+      ...(form.value.seo || {}),
+      keywords: v.split(/[,，;；]/).map((s) => s.trim()).filter(Boolean),
+    }
+  },
 })
 const rewriteContext = computed(() => {
   const parts: string[] = []
@@ -323,6 +350,11 @@ function applySlug(v: string) {
   activeForm.value.slug = v
 }
 
+/** AI 生成的 SEO 建议回写到条目；保存时随 PATCH/POST 一起提交 */
+function applySeo(v: Record<string, any>) {
+  form.value.seo = { ...(form.value.seo || {}), ...v }
+}
+
 /** HTML 转义：AI 产出的锚文本/标题不能直接进正文（防存储型 XSS） */
 function escHtml(s: string): string {
   return String(s || '')
@@ -440,6 +472,8 @@ function applyEntry(data: any) {
     status: data.status || 'draft',
     sort: data.sort || 0,
     tag_ids: (data.tag_ids as number[]) || [],
+    published_at: toLocalInput(data.published_at),
+    seo: { ...(data.seo || {}) },
     scheduled_at: toLocalInput(data.scheduled_at),
     url_path: data.url_path || '',
   }
@@ -485,6 +519,14 @@ async function loadCtAndOptions() {
   form.value.custom_fields = cf
 
   if (groups.value.length) activeGroup.value = groups.value[0].id
+}
+
+function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '—'
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
 function toLocalInput(iso: string | null | undefined): string {
@@ -596,6 +638,8 @@ async function save() {
       sort: form.value.sort,
       tag_ids: form.value.tag_ids,
       scheduled_at: form.value.scheduled_at ? toIso(form.value.scheduled_at) : null,
+      published_at: form.value.published_at ? toIso(form.value.published_at) : null,
+      seo: Object.keys(form.value.seo || {}).length ? form.value.seo : null,
       url_path: form.value.url_path.trim() || null,
     }
     let savedId: number | null = null
@@ -647,7 +691,9 @@ watch(selectedCtKey, async () => {
   if (isNew.value) {
     form.value = {
       title: '', slug: '', content: {}, custom_fields: {},
-      category_id: null, status: 'draft', sort: 0, tag_ids: [], scheduled_at: '',
+      category_id: null, status: 'draft', sort: 0, tag_ids: [], published_at: '',
+      seo: {},
+      scheduled_at: '',
       url_path: '',
     }
     // 重新初始化 custom_fields（loadCtAndOptions 已加载 ct）
@@ -873,6 +919,22 @@ onMounted(async () => {
             <label class="block text-sm font-medium mb-1">{{ t('productEdit.排序_hge5') }}</label>
             <input v-model.number="form.sort" type="number" class="input" />
           </div>
+          <div>
+            <label class="block text-sm font-medium mb-1">发布时间</label>
+            <input v-model="form.published_at" type="datetime-local" class="input" />
+          </div>
+          <div>
+            <label class="block text-sm font-medium mb-1">修改时间</label>
+            <input :value="formatDateTime(entry?.updated_at)" type="text" class="input" disabled />
+          </div>
+          <div v-if="!summaryFieldKey">
+            <label class="block text-sm font-medium mb-1">摘要</label>
+            <textarea v-model="summaryText" rows="3" class="input" placeholder="列表/SEO 摘要"></textarea>
+          </div>
+          <div>
+            <label class="block text-sm font-medium mb-1">关键词</label>
+            <input v-model="keywordsText" type="text" class="input" placeholder="逗号分隔，如：AI, 内容营销" />
+          </div>
         </div>
 
         <!-- AI 助手：摘要 / SEO / 翻译 / 内链建议 -->
@@ -885,6 +947,7 @@ onMounted(async () => {
           :translatable-langs="translatableLangs"
           @apply-slug="applySlug"
           @apply-summary="applySummary"
+          @apply-seo="applySeo"
           @apply-link="applyLink"
           @translated="onAiTranslated"
         />

@@ -97,6 +97,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'apply-slug', v: string): void
   (e: 'apply-summary', v: string): void
+  (e: 'apply-seo', v: Record<string, any>): void
   (e: 'translated'): void
   (e: 'apply-link', v: { anchorText: string; url: string; title: string }): void
 }>()
@@ -206,7 +207,7 @@ async function makeSummary() {
       action: 'summary',
       lang: props.lang,
       context: props.title ? `标题：${props.title}` : undefined,
-    })
+    }, { timeout: 120_000 })
     summary.value = data.text || ''
     if (!summary.value) errorMsg.value = '没有生成摘要，稍后再试'
   } catch (e: any) {
@@ -222,7 +223,7 @@ async function makeSeo() {
   busy.value = 'seo'
   seo.value = null
   try {
-    const { data } = await api.post(`/api/v1/cms/ai/entries/${props.entryId}/seo`, { lang: props.lang })
+    const { data } = await api.post(`/api/v1/cms/ai/entries/${props.entryId}/seo`, { lang: props.lang }, { timeout: 180_000 })
     seo.value = data.seo || data
   } catch (e: any) {
     errorMsg.value = errText(e)
@@ -239,7 +240,7 @@ async function doTranslate() {
     const { data } = await api.post(`/api/v1/cms/ai/entries/${props.entryId}/translate`, {
       langs: targetLangs.value,
       overwrite: false,
-    })
+    }, { timeout: 600_000 })
     const results = (data.results || {}) as Record<string, any>
     const ok = Object.values(results).filter((r) => r.ok).length
     const bad = Object.values(results).filter((r) => !r.ok)
@@ -443,6 +444,13 @@ function applySlug() {
   notice.value = t("entryAiPanel.已按_1qjzpl")
 }
 
+/** 把整份 SEO 建议（标题/描述/关键词/OG/JSON-LD 类型）回写到条目 */
+function applySeo() {
+  if (!seo.value) return
+  emit('apply-seo', { ...seo.value })
+  notice.value = 'SEO 已应用到条目，保存后生效'
+}
+
 /** 中文标题也能转出可用 slug：保留字母数字，其余压成连字符 */
 function slugify(s: string): string {
   const ascii = s
@@ -536,6 +544,7 @@ function slugify(s: string): string {
         </div>
         <div class="flex gap-2 pt-0.5">
           <button class="btn-ghost text-xs px-2 py-0.5" @click="applySlug">{{ $t('entryAiPanel.按_nw5dsf') }}</button>
+          <button class="btn-ghost text-xs px-2 py-0.5" @click="applySeo">应用到条目</button>
           <button class="text-xs text-ink-400 hover:text-ink-700 px-1" @click="seo = null">{{ $t('entryAiPanel.收起_hzpd') }}</button>
         </div>
       </div>
