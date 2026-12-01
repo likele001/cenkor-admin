@@ -180,17 +180,20 @@ async def domain_status(
 
 
 async def probe_http(domain: str, timeout: float = 5.0) -> dict[str, Any]:
-    """从本机访问该域名，判断 nginx 与证书是否已就绪。
+    """从本机访问该域名的公开站点接口，判断 nginx 与证书是否已就绪。
 
     为什么不读 ``/www/server/panel/vhost/{nginx,cert}``：
     宝塔把这两个目录设成 ``root:root 700``，后端进程跑在 ``www`` 下，
     ``stat`` 直接 PermissionError；加 sudo 又要把后端提权，风险更大。
-    本机访问自己的域名反而是最贴近「用户能不能打开」的判据：
-      - 80 有响应  → nginx 已有该域名的 server 块
-      - 443 握手成功 → 证书已装好
-    连不通就是没配好，与文件是否存在无关。
+
+    为什么不能只看状态码：域名没有独立 server 块时，nginx 会落到默认站点，
+    它同样会返回 404/400，HTTPS 也能用默认证书握手成功 —— 只看「有没有响应」
+    会把没配置的域名误判成已上线。这里请求 CMS 自己的公开站点接口
+    ``/api/v1/public/site``，只有真的回到本系统（返回带 ``site_config`` 的
+    JSON）才算 nginx 已配置；443 同理，还能顺带证明证书装在了对的 server 上。
     """
     import asyncio
+    import json
     import ssl as _ssl
 
     d = _normalize(domain)
@@ -198,15 +201,32 @@ async def probe_http(domain: str, timeout: float = 5.0) -> dict[str, Any]:
     if not d:
         return out
 
+    def _is_cms(body: bytes) -> bool:
+        try:
+            payload = json.loads(body.decode("utf-8", "ignore"))
+        except Exception:
+            return False
+        return isinstance(payload, dict) and isinstance(payload.get("site_config"), dict)
+
     def _http() -> int | None:
         import http.client
 
         try:
             conn = http.client.HTTPConnection(d, 80, timeout=timeout)
-            conn.request("HEAD", "/", headers={"User-Agent": "cenkor-domain-check"})
-            code = conn.getresponse().status
+            conn.request(
+                "GET",
+                "/api/v1/public/site",
+                headers={"User-Agent": "cenkor-domain-check"},
+            )
+            resp = conn.getresponse()
+            code = resp.status
+            body = resp.read()
             conn.close()
-            return code
+            if code in (301, 302, 307, 308):
+                # 站点把 HTTP 全量 301 到 HTTPS 也是「nginx 已配置」，没有独立
+                # server 块时默认站点不会给出这种跳转。
+                return code if resp.getheader("Location") else None
+            return code if code == 200 and _is_cms(body) else None
         except Exception:
             return None
 
@@ -219,10 +239,15 @@ async def probe_http(domain: str, timeout: float = 5.0) -> dict[str, Any]:
             ctx.check_hostname = False
             ctx.verify_mode = _ssl.CERT_NONE
             conn = http.client.HTTPSConnection(d, 443, timeout=timeout, context=ctx)
-            conn.request("HEAD", "/", headers={"User-Agent": "cenkor-domain-check"})
-            conn.getresponse()
+            conn.request(
+                "GET",
+                "/api/v1/public/site",
+                headers={"User-Agent": "cenkor-domain-check"},
+            )
+            resp = conn.getresponse()
+            ok = resp.status == 200 and _is_cms(resp.read())
             conn.close()
-            return True
+            return ok
         except Exception:
             return False
 

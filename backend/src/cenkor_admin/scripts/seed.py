@@ -93,9 +93,8 @@ DEFAULT_MENUS = [
     # (key, parent, title, icon, path, sort)
     ("dashboard", None, "Dashboard", "layout-dashboard", "/", 10),
     ("cms", None, "内容管理", "newspaper", None, 50),
-    # AI 三项排组首：建模 → 生产 → 配置，藏在深层等于没上线
+    # AI 两项排组首：建模 → 配置。写作入口放在下方「AI 内容中心」组首。
     ("cms:ai-builder", "cms", "AI 建模向导", "🤖", "/cms/ai-builder", 44),
-    ("cms:ai-workbench", "cms", "AI 内容工作台", "🪄", "/cms/ai-workbench", 45),
     ("cms:ai-settings", "cms", "AI 能力配置", "✨", "/cms/ai-settings", 46),
     ("cms:search", "cms", "内容搜索", "🔍", "/cms/search", 47),
     ("cms:content-types", "cms", "内容类型", "layers", "/cms/content-types", 48),
@@ -117,8 +116,9 @@ DEFAULT_MENUS = [
     ("cms:sensitive-words", "cms", "敏感词库", "shield", "/cms/sensitive-words", 63),
     ("cms:delivery", "cms", "发布分发", "upload-cloud", "/cms/delivery", 64),
     # AI 内容中心：低频但必备的 AI 能力集中在此，避免散落各处点不到。
-    # 高频三项（建模向导 / 内容工作台 / 能力配置）仍挂在「内容管理」组首。
+    # 写作是最高频的 AI 动作，放组首；建模向导与能力配置仍挂在「内容管理」组首。
     ("cms-ai-center", None, "AI 内容中心", "🧠", None, 40),
+    ("cms:ai-workbench", "cms-ai-center", "AI 写作", "🪄", "/cms/ai-workbench", 39),
     ("cms:ai-home", "cms-ai-center", "AI 驾驶舱", "✨", "/cms/ai", 40),
     ("cms:ai-batch", "cms-ai-center", "批量生产", "✨", "/cms/ai-batch", 41),
     ("cms:ai-knowledge", "cms-ai-center", "知识库", "✨", "/cms/ai-knowledge", 42),

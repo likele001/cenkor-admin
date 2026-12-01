@@ -24,6 +24,11 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 # 测试用真 uvicorn（已起在 8002）
 BASE_URL = os.getenv("TEST_BASE_URL", "http://localhost:8002")
 
+# 测试账号：默认演示账号，可用环境变量覆盖（对接独立测试库时使用）
+TEST_ADMIN_EMAIL = os.getenv("TEST_ADMIN_EMAIL", "admin@cenkor.cn")
+TEST_ADMIN_PASSWORD = os.getenv("TEST_ADMIN_PASSWORD", "admin123")
+TEST_CAPTCHA_TOKEN = os.getenv("TEST_CAPTCHA_TOKEN", "a" * 32)  # 16+ hex chars
+
 
 @pytest.fixture(scope="function")
 def client():
@@ -38,9 +43,9 @@ def client():
 def admin_token(client):
     """获取 admin token（每次新登录，避免 logout 副作用）"""
     r = client.post(f"{BASE_URL}/api/v1/auth/login", json={
-        "username": "admin@cenkor.cn",
-        "password": "admin123",
-        "captcha_token": "a" * 32,  # 16+ hex chars to pass captcha validation
+        "username": TEST_ADMIN_EMAIL,
+        "password": TEST_ADMIN_PASSWORD,
+        "captcha_token": TEST_CAPTCHA_TOKEN,
     })
     assert r.status_code == 200, f"登录失败: {r.text}"
     return r.json()["access_token"]

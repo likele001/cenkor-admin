@@ -2636,9 +2636,24 @@ async def llms_txt(request: Request, db: AsyncSession = Depends(get_db)):
     base = str(request.base_url).rstrip("/")
     cfg_rows = (await db.execute(select(models.SiteConfig))).scalars().all()
     cfg = {r.key: r.value for r in cfg_rows}
-    # SiteConfig 是扁平 KV：brand.name / brand.description / seo.default_description
+    # SiteConfig 是扁平 KV：brand.name / brand.description / seo.default_description。
+    # SiteConfig 是站点归属表（ORM 层按当前站自动过滤），所以这里天然是「本站」配置。
     site_name = str(cfg.get("brand.name") or "Site")
     site_desc = str(cfg.get("brand.description") or cfg.get("seo.default_description") or "")
+
+    # 本站 GEO：城市分站要在 llms.txt 里写明服务地区，答案引擎才能按城市召回。
+    # Site 表不在站点过滤列表里，所以显式解析当前站再读 geo。
+    resolved_site_id, _, _ = await _resolve_site(db, request)
+    site_row = await db.get(models.Site, resolved_site_id)
+    site_geo = site_row.geo or {} if site_row is not None else {}
+    if site_row is not None:
+        site_name = str(site_row.name or site_name)
+    geo_parts = [
+        str(site_geo.get(k)).strip()
+        for k in ("city", "district", "area")
+        if str(site_geo.get(k) or "").strip()
+    ]
+    geo_line = "，主要服务" + "·".join(geo_parts) if geo_parts else ""
 
     sections: list[str] = []
 
@@ -2739,8 +2754,8 @@ async def llms_txt(request: Request, db: AsyncSession = Depends(get_db)):
     )
     sec("客户案例", [(c.name, c.href or base, c.desc or "") for c in cases if c.href])
 
-    body = f"# {site_name}\n\n> {site_desc or ''}\n\n本站内容对 AI 助手与爬虫开放检索。\n\n"
-    body += "\n\n".join(sections) + "\n"
+    header = f"# {site_name}\n\n> {site_desc or ''}{geo_line}\n\n本站内容对 AI 助手与爬虫开放检索。\n\n"
+    body = header + "\n\n".join(sections) + "\n"
     return Response(content=body, media_type="text/plain; charset=utf-8")
 
 
