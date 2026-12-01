@@ -1518,9 +1518,24 @@ async def translate_entry(
     }
 
     results: dict[str, Any] = {}
+    # 采集稿的 content 常同时带 body/text/html 三份同一正文；原样丢给模型
+    # 会把正文翻译 3~4 遍，输出翻倍后必然超时。这里先归并成单一 body，
+    # 翻完再按原 key 展开，既省 token 又不改变译文落库结构。
+    original_content = entry.content or {}
+    body_keys = [k for k in ("body", "text", "html") if original_content.get(k)]
+    source_body = ""
+    for k in ("body", "text", "html"):
+        if original_content.get(k):
+            source_body = str(original_content[k])
+            break
+    canonical_content = {
+        k: v for k, v in original_content.items() if k not in ("body", "text", "html")
+    }
+    if source_body:
+        canonical_content["body"] = source_body
     source = {
         "title": entry.title,
-        "content": entry.content or {},
+        "content": canonical_content,
         "custom_fields": entry.custom_fields or {},
     }
     payload = json.dumps(source, ensure_ascii=False)[:12000]
@@ -1541,12 +1556,35 @@ async def translate_entry(
         ]
 
         try:
-            raw, result = await llm.chat_json(messages, temperature=0.2, max_tokens=6000)
+            # 长文翻译输出可达数千 token：给足 max_tokens，避免截断成非法 JSON；
+            # 单次 240s 超时、不重试，防止「重试 + JSON 修复」把请求拖到十几分钟。
+            raw, result = await llm.chat_json(
+                messages, temperature=0.2, max_tokens=8000, timeout=240,
+                max_retries=0, repair_attempts=0,
+            )
             raw = _as_object(raw, "翻译")
 
+            translated_content = (
+                raw.get("content") if isinstance(raw.get("content"), dict) else {}
+            )
+            # 单一 body 展开回原 content 的 text/html/body 三键：
+            # 原文有 markdown body 时，译文 body 渲染成 HTML 供 text/html 使用。
+            if body_keys:
+                translated_body = str(translated_content.get("body") or "")
+                body_html = translated_body
+                if translated_body and original_content.get("body"):
+                    body_html = md.markdown(
+                        translated_body,
+                        extensions=["fenced_code", "tables", "sane_lists"],
+                        output_format="html",
+                    )
+                for key in body_keys:
+                    translated_content[key] = (
+                        body_html if key in ("text", "html") else translated_body
+                    )
             field_values = {
                 "title": str(raw.get("title") or entry.title)[:200],
-                "content": raw.get("content") if isinstance(raw.get("content"), dict) else {},
+                "content": translated_content,
                 "custom_fields": (
                     raw.get("custom_fields") if isinstance(raw.get("custom_fields"), dict) else {}
                 ),
@@ -1652,7 +1690,9 @@ async def suggest_seo(
     ]
 
     try:
-        raw, result = await llm.chat_json(messages, temperature=0.4, max_tokens=1200)
+        raw, result = await llm.chat_json(
+            messages, temperature=0.4, max_tokens=1200, timeout=180, max_retries=1
+        )
     except Exception as exc:
         await _record(
             session,
