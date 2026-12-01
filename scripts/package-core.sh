@@ -226,7 +226,7 @@ tar -czf "$ARCHIVE" -C "$STAGE" "$PKG_NAME"
 # tar 读的是文件系统，不看 .gitignore；闭源应用在本机物理存在，仅靠上面的
 # --exclude 列表容易漏（新增一个商业应用就会漏一次）。这里用「特征路径扫描」兜底，
 # 宁可让打包失败，也不能产出带着 ERP/CRM/MES 源码的交付包。
-FORBIDDEN_PATTERNS='backend/src/cenkor_admin/apps/(erp|crm|mes|workflow)/|backend/src/apps/|frontend/developer-web/|backend/src/cenkor_admin/static/apps/(erp|crm|mes|workflow|collect)/|backend/alembic/versions/(erp|crm|mes)/|backend/alembic/versions/ext/20260925_0027_workflow|verify_v11\.py|05-用户手册/(erp|crm|mes|workflow|collect)_|docs-content/apps/erp-development\.md'
+FORBIDDEN_PATTERNS='backend/src/cenkor_admin/apps/(erp|crm|mes|workflow)/|backend/src/apps/|frontend/developer-web/|backend/src/cenkor_admin/static/apps/(erp|crm|mes|workflow|collect)/|backend/alembic/versions/(erp|crm|mes|collect|closed)/|verify_v11\.py|05-用户手册/(erp|crm|mes|workflow|collect)_|docs-content/apps/erp-development\.md'
 LEAKED="$(tar -tzf "$ARCHIVE" 2>/dev/null | grep -E "$FORBIDDEN_PATTERNS" | head -20 || true)"
 if [ -n "$LEAKED" ]; then
   echo "" >&2

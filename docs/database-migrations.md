@@ -70,14 +70,14 @@ $PY ../scripts/check-migration-graph.py --tracked-only   # 公开仓库视图：
 
 ### 1.1 文件分布
 
-`backend/alembic/versions/` 按应用分 7 个子目录，`alembic.ini` 用 `version_locations` 全部挂进来。
+`backend/alembic/versions/` 按应用分 8 个子目录，`alembic.ini` 用 `version_locations` 全部挂进来。
 
 > 📌 **下表是 2026-11-03 的快照，数字一定会变。把它当"形状"看，不要当"事实"用** ——
 > 真实数字用一条命令拿（本文所有数字类断言都遵循这个原则）：
 >
 > ```bash
 > cd backend/alembic/versions
-> for d in core ext commerce erp crm mes collect; do
+> for d in core ext commerce erp crm mes collect closed; do
 >   printf '%-10s %s\n' "$d" "$(ls $d/*.py 2>/dev/null | grep -v __init__ | wc -l)"
 > done
 > cd /www/wwwroot/cenkor-admin && git ls-files 'backend/alembic/versions/*.py' | grep -v __init__ | wc -l
@@ -86,17 +86,18 @@ $PY ../scripts/check-migration-graph.py --tracked-only   # 公开仓库视图：
 | 目录 | 迁移数 | 入库(git) | 归属 |
 |---|---:|---:|---|
 | `core/` | 41 | 41 | 平台核心（cms/auth/rbac/portal/app store/i18n…） |
-| `ext/` | 17 | 15 | 平台扩展（cloud_storage / codegen / upgrade / inventory / cms_*…）；闭源仅 `0027_workflow` 与合流文件 `1300_merge_closed` |
+| `ext/` | 12 | 12 | 平台扩展（cloud_storage / codegen / upgrade / inventory / cms_*…）；**纯公开** |
+| `closed/` | 5 | 0 | 闭源合并/巡检/工作流迁移（`workflow` / `merge_closed` / `merge_closed_cms` / `monitor` / `merge_all_heads`） |
 | `commerce/` | 10 | 10 | 交易层（定价/订单/授权/结算）；**v0.5.11 起整体开源** |
 | `erp/` | 19 | 0 | ERP 应用（闭源） |
 | `crm/` | 6 | 0 | CRM 应用（闭源） |
 | `mes/` | 9 | 0 | MES 应用（闭源） |
 | `collect/` | 5 | 0 | 内容采集（闭源） |
 
-> **全量 107 个迁移，公开 64 个。**（2026-11-28 实测）
+> **全量 111 个迁移，公开 67 个。**（2026-12-01 实测）
 
 ```
-/web 版本目录不是「一个目录一棵树」，而是 7 个目录里的全部 revision
+/web 版本目录不是「一个目录一棵树」，而是 8 个目录里的全部 revision
 被跨目录的 down_revision 串成【一张图】：1 个 base，全量 1 个 head；
 公开子图另有一个 head（被闭源支线过滤掉之后的形态）。
 ```
@@ -587,7 +588,8 @@ DuplicateTable: relation "app_orders" already exists
 
 > **erp / crm / mes / workflow / collect 五个商业应用的代码、迁移、`schema.sql`、静态资源全部不进 git。**
 > `commerce/` 自 v0.5.11 起**整体开源**（支付中心与交易层不单独收费）；
-> `ext/` 是混合目录——15 个迁移里 13 个公开，只有 `0027_workflow` 和合流文件 `1300_merge_closed` 闭源。
+> `ext/` 现在回归**纯公开**目录；闭源迁移统一放 `closed/`（workflow / merge_closed /
+> merge_closed_cms / monitor / merge_all_heads 五个历史文件已全部迁入）。
 
 因此公开仓库里的迁移图是**不完整**的——这是设计，不是 bug。
 
@@ -600,9 +602,8 @@ backend/alembic/versions/erp/
 backend/alembic/versions/mes/
 backend/alembic/versions/collect/
 
-# ext 是混合目录：15 个里 13 个公开，以下 2 个闭源，逐个登记
-backend/alembic/versions/ext/20260925_0027_workflow.py
-backend/alembic/versions/ext/20261103_1300_merge_closed.py
+# 闭源单文件统一迁到 closed/ 整目录（v0.6.x 起），ext/ 回归纯公开
+backend/alembic/versions/closed/
 
 # commerce 自 v0.5.11 起整体开源，不再有 commerce 专属忽略规则
 # （此前是「先全屏蔽再 ! 反选 3 个平台级迁移」的白名单写法，已全部移除）
@@ -622,12 +623,12 @@ backend/src/apps/                    # 外置应用目录，现仅剩 collect
 
 ### 7.3 三个必须知道的细节
 
-1. **`git add -A` 会带进闭源文件**。`ext/` 的闭源迁移是「逐个登记」的，新增一个闭源 ext 迁移时必须同步加规则。提交前固定跑：
+1. **`git add -A` 会带进闭源文件**。闭源迁移现在只许放 `closed/`（或 crm/erp/mes/collect），这些目录都是整目录屏蔽。提交前固定跑：
    ```bash
    git status --short | grep alembic/versions    # 只应出现你有意公开的文件
-   git check-ignore -v backend/alembic/versions/ext/xxx.py   # 输出为空 = 没被忽略，危险
+   git check-ignore -v backend/alembic/versions/closed/xxx.py   # 输出为空 = 没被忽略，危险
    ```
-2. **`commerce/` 已经不用白名单了**（v0.5.11 整体开源）。但 `ext/` 仍然是「逐个登记」——新增一个闭源 `ext/` 迁移必须同步加规则，否则 `git add -A` 会把它带进公开仓库。
+2. **`ext/` 已回归纯公开**（v0.6.x 起闭源单文件全部迁入 `closed/`）。往后新增闭源迁移一律放 `closed/`，别再往 `ext/` 塞单文件——`check-migration-graph.py` 的规则 A 会直接拦下。
 3. **双保险**。闭源应用的表结构除了迁移，还有 `apps/<key>/schema.sql`（方案 D，见 §8），两条路径都被忽略。
 
 ### 7.4 新克隆（公开仓库）会遇到什么

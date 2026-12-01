@@ -14,18 +14,25 @@
   · 平白多出一个 head               →  alembic 拒绝执行
 两种都会让「一键部署」表现为「容器全 healthy、数据库一张表都没建」。
 
-本脚本只做三件事：无断链、无重复 revision、公开子图恰好 1 个 head。
+本脚本做四类检查：断链、重复 revision、head 数、闭源迁移的隔离约束。
 
 判定规则（v0.6.x 起：不再要求闭源侧合流）
 --------------------------------------------
-硬约束只有一条：**git 跟踪的迁移（公开子图）必须恰好 1 个 head、无断链**。
+硬约束一：**git 跟踪的迁移（公开子图）必须恰好 1 个 head、无断链**。
 公开仓库拉下来要能 `alembic upgrade head` 一把建库，这条破了就是事故。
 
 全量视图（含闭源迁移）**允许多个 head**：闭源应用（erp / crm / mes / workflow /
 collect）是并行开发线，各自维护自己的 head 是正常形态。**不再要求新增一条公开
-迁移就补一个闭源 merge 迁移把 head 合回一个** —— 那是旧模型。全量视图只额外校验
-一件事：每条 head 的祖先里至少有一个 git 跟踪的公开迁移，即闭源链必须生根在公开
-链上（否则在公开仓库里会是断链）。**不要求闭源 head 追上最新的公开 head。**
+迁移就补一个闭源 merge 迁移把 head 合回一个。** 全量视图只额外校验：每条 head 的
+祖先里至少有一个公开迁移（闭源链生根在公开链上）。**不要求闭源 head 追上最新公开 head。**
+
+闭源迁移的隔离约束（全量视图，仅在完整工作区生效；公开克隆里没有闭源文件）：
+  A. 闭源迁移只能放在闭源目录（crm / erp / mes / collect / closed），
+     禁止再往 ext/ 等混合目录塞闭源单文件。
+  B. 公开迁移的 down_revision 只能指向公开 revision（由 public_broken 覆盖）。
+  C. 闭源支线的公开锚点固定不改挂（见 CLOSED_ANCHORS）；改挂会让已部署库
+     静默跳过新迁移。
+  D. 闭源迁移不得把 down_revision 指向当前公开 head（不得“延续”公开链）。
 
 历史背景：更早是「公开链 + 一条闭源链 + 挂载点顺延」的单 head 模型，新增公开迁移
 必须顺延挂载迁移的 down_revision。v0.5.11 开源 payment/commerce 后改成合流迁移，
@@ -59,6 +66,20 @@ DEFAULT_DIR = "backend/alembic/versions"
 # revision 超过 32 字符时，upgrade/stamp 会在 UPDATE 那一步报 StringDataRightTruncation，
 # 而且要到跑迁移时才发现 —— 所以在提交前就拦住。
 MAX_REV_LEN = 32
+
+# 闭源迁移只允许出现在这些目录里（规则 A：闭源只进闭源目录）。
+# 新增闭源应用时：先在 .gitignore 整目录屏蔽，再把目录名加到这里。
+CLOSED_DIR_NAMES = {"crm", "erp", "mes", "collect", "closed"}
+
+# 锚点基线（规则 C：闭源支线的公开锚点一旦确定就不许改挂）。
+# key = 闭源支线根迁移的 revision，value = 它锚定的公开 revision。
+# 改挂任意一侧都会让已部署库把新迁移判成“已应用”而静默跳过；确需变更时同步改这里。
+CLOSED_ANCHORS = {
+    "20260831_0001_erp_init": "20261020_0035_app_publish",
+    "20261101_1430_collect": "20261027_0100_app_schema",
+    "20260925_0027_workflow": "20260924_0025_cloud",
+    "20261127_1500_monitor": "20261127_1700_cms_ab",
+}
 
 
 def _literal(node):
@@ -182,6 +203,19 @@ def ancestors(rev, downs):
     return seen
 
 
+def ignored_files(versions_dir):
+    """git 忽略（= 闭源）的迁移文件集合；无 git / 非仓库时返回空集。"""
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "--others", "--ignored", "--exclude-standard",
+             "--", versions_dir],
+            capture_output=True, text=True, check=False,
+        ).stdout
+    except FileNotFoundError:
+        return set()
+    return {os.path.normpath(p) for p in out.splitlines() if p.endswith(".py")}
+
+
 def main():
     ap = argparse.ArgumentParser(description="alembic 迁移图自检")
     ap.add_argument("--dir", default=DEFAULT_DIR, help="迁移目录（默认 %s）" % DEFAULT_DIR)
@@ -237,6 +271,39 @@ def main():
         if orphan:
             problems.append(("orphan_head", orphan))
 
+        # ---- 闭源迁移隔离约束（规则 A / C / D；B 由 public_broken 覆盖）----
+        ignored = ignored_files(args.dir)
+        closed_files = [f for f in files if os.path.normpath(f) in ignored]
+
+        # A. 闭源迁移只能出现在闭源目录
+        outside = []
+        for f in closed_files:
+            sub = os.path.relpath(f, args.dir).split(os.sep, 1)[0]
+            if sub not in CLOSED_DIR_NAMES:
+                outside.append(os.path.relpath(f, "."))
+        if outside:
+            problems.append(("closed_outside_dir", sorted(outside)))
+
+        public_head = pheads[0] if len(pheads) == 1 else None
+
+        # C. 锚点固定不改挂
+        moved = []
+        for r, anchor in CLOSED_ANCHORS.items():
+            if r in downs and downs[r] != (anchor,):
+                moved.append((r, anchor, downs[r]))
+        if moved:
+            problems.append(("anchor_moved", moved))
+
+        # D. 闭源迁移不得接在当前公开 head 之后（不续公开链）
+        extend_public = []
+        for f in closed_files:
+            r, _d, _e = parse_migration(f)
+            parents = downs.get(r, ()) if r else ()
+            if public_head and len(parents) == 1 and parents[0] == public_head:
+                extend_public.append((os.path.relpath(f, "."), r))
+        if extend_public:
+            problems.append(("closed_extends_public", sorted(extend_public)))
+
     # 公开视图必须恰好 1 个 head；全量视图允许多个（闭源并行开发线）。
     if args.tracked_only and len(heads) != 1:
         problems.append(("multi_head", heads))
@@ -253,6 +320,7 @@ def main():
     if not args.tracked_only:
         print("  公开子图      : %d 个文件，head %s"
               % (pcount, ", ".join(pheads) if pheads else "（无）"))
+        print("  闭源子图      : %d 个文件" % len(closed_files))
     print()
 
     for kind, payload in problems:
@@ -305,6 +373,30 @@ def main():
             print("  每条闭源链的祖先里至少要有一个 git 跟踪的公开迁移，")
             print("  否则公开仓库拿到它会断链。新增公开迁移后闭源 head 落后是正常的，")
             print("  这里只拦「整条闭源链悬空」的情况，不要求它追上最新公开 head。")
+            print()
+        elif kind == "closed_outside_dir":
+            print("✗ 闭源迁移出现在混合/公开目录里（规则 A：只许放闭源目录）：")
+            for p in payload:
+                print("    - %s" % p)
+            print()
+            print("  闭源迁移只能放在 %s 之下。" % " / ".join(sorted(CLOSED_DIR_NAMES)))
+            print("  放对目录并在 .gitignore 整目录屏蔽，才不会随 git add -A 泄露。")
+            print()
+        elif kind == "anchor_moved":
+            print("✗ 闭源支线的公开锚点被改挂（规则 C：锚点固定）：")
+            for r, want, got in payload:
+                print("    - %s  期望锚点 %s，实际 %s" % (r, want, got))
+            print()
+            print("  改挂会让已部署库把新迁移判成“已应用”而静默跳过。")
+            print("  确属有意变更时，同步修改本脚本的 CLOSED_ANCHORS 基线。")
+            print()
+        elif kind == "closed_extends_public":
+            print("✗ 闭源迁移直接接在当前公开 head 之后（规则 D：不续公开链）：")
+            for p, r in payload:
+                print("    - %s  (revision %s)" % (p, r))
+            print()
+            print("  闭源支线应锚在公开链的既有节点上，或先在闭源目录内成链；")
+            print("  不要把闭源迁移挂到公开链末端去延展它。")
             print()
         elif kind == "multi_head":
             print("✗ head 不唯一（公开视图必须恰好 1 个）：")
