@@ -2,25 +2,26 @@
 
 ## 一句话看懂整条线路
 
-整张图只有**一条公开主链**，闭源应用是以**四条支线**挂在主链中途，最后用 merge 收回一个点。
-主链从 `initial` 单线走到 `20261031_1600_cms_permalink` **分了一次叉**——一路直达
-`0035_app_publish`（**erp / crm / mes 共 34 条支线锚这里**），另一路绕 CMS 那五个迁移，
-两路在 `20261103_1200_merge_commerce` **并回一条**；合流后继续单线，依次路过
-`0025_cloud`（**workflow 锚**）、`0100_app_schema`（**collect 锚**），终点
-`20261127_1700_cms_ab`（**monitor 锚**，也就是公开 head）。闭源侧再用 `merge_closed`
-收拢支线、用 `merge_closed_cms` 与公开 head 合并。**所以公开视图正好 1 个 head，
-全量视图是 2 个**（`merge_closed_cms` + `monitor`）。四个锚点位置**固定不动**，
-**新增一条公开迁移只改它自己那行 `down_revision`，闭源文件一个都不用碰**。
+整张图是**一条公开主链 + 若干条锚点固定的闭源支线**。公开链从 `initial` 单线走，
+早期 `payment/commerce` 与 CMS 分过一次叉、在 `20261103_1200_merge_commerce` 合回
+（那是历史，已发生、不再复制）；此后公开链继续单线走到公开 head。闭源应用（erp /
+crm / mes / workflow / collect）各自以**固定锚点**挂在公开链中途，**各维护自己的
+head，不再合流**。
+
+**所以公开视图恰好 1 个 head；全量视图有多个 head（公开 head + 每条闭源支线各 1 个），
+这是正常状态，不是错误。** 新增一条公开迁移只改它自己那行 `down_revision`，**既不碰
+任何闭源文件，也不需要补任何 merge 迁移**。
 
 记住三句就够干活了：
 
-> **公开链单线走；闭源挂中途不碰它；升级永远用 `heads`（复数）。**
+> **公开链单线走；闭源各自维护 head 不碰它；升级永远用 `heads`（复数）。**
 
-（主链怎么走、四个锚在哪、为什么是 2 个 head、为什么必须 `heads` —— 展开见 §1 与 §3。）
+（主链怎么走、锚点在哪、为什么全量是多 head、为什么必须 `heads` —— 展开见 §1 与 §3。）
 
 ---
 
-> 状态基线：**2026-11-28 实测（v0.5.27）**。适用于 cenkor-admin（hub）后端全部开发者。
+> 状态基线：**2026-12-01 实测（v0.6.0）**。适用于 cenkor-admin（hub）后端全部开发者。
+> 自 v0.6.x 起迁移模型变更为「公开链 + 闭源各自 head、不再合流」，详见 §0 与 §3。
 >
 > 本文是**唯一权威规范**。姊妹篇 [`migrations.md`](./migrations.md) 只有一件事——
 > 历次迁移事故的病历（含 2026-10-26 门户 500、101 个 drop_table、`cms_sites` 缺失等），
@@ -50,9 +51,9 @@ $PY ../scripts/check-migration-graph.py --tracked-only   # 公开仓库视图：
 
 1. **公开迁移的 `down_revision` 只能指向公开 revision**（否则开源仓库断链）。
 2. **公开子图必须单根、单 head**，开源版要能 `alembic upgrade head` 一把建库。
-3. **新增公开迁移只改自己的 `down_revision`，不碰任何闭源文件。**
-   闭源侧是锚点固定的支线，不需要（也绝不能）"顺延" —— 自动顺延会让新迁移
-   进入闭源合流点的祖先闭包，`upgrade heads` 静默跳过它，见 §4.1 的警告。
+3. **新增公开迁移只改自己的 `down_revision`，不碰任何闭源文件、也不补 merge。**
+   闭源侧是锚点固定的支线，各自维护 head；自动「顺延」会让新迁移进入闭源合流点
+   的祖先闭包，`upgrade heads` 静默跳过它，见 §4.1 的警告。
 
 > ### ⚠️ 升级命令永远是 `heads`（复数）
 >
@@ -104,14 +105,15 @@ $PY ../scripts/check-migration-graph.py --tracked-only   # 公开仓库视图：
 
 | 视图 | head 数量 | 说明 |
 |---|---|---|
-| 完整工作区（服务器 / 有闭源代码的开发者） | **2 个** | 闭源合流点 + 一条未并入合流点的公开链尾巴 |
+| 完整工作区（服务器 / 有闭源代码的开发者） | **多个（≥1）** | 公开 head + 每条闭源支线各 1 个；不追求合流 |
 | git 跟踪视图（公开仓库 / CI / 新克隆） | **恰好 1 个** | 闭源支线被过滤后剩下的唯一端点 |
 
 > ⚠️ 这里**故意不写死具体 revision 名**：head 会随迁移增减而变。
-> **2026-11-28 实测**：全量 `20261104_1200_merge_closed_cms` + `20261127_1500_monitor`，
-> 公开 `20261127_1700_cms_ab`。
+> **2026-12-01 实测**：全量 1 个 head `20261201_0000_merge_all_heads`（历史遗留的
+> merge，未删），公开 `20261130_1200_cms_ai_kind_site`。以后不再新增 merge，全量会
+> 自然变成「公开 head + 各闭源 head」的多 head 形态。
 >
-> 全量 2 个 head 是**正常状态**（§3 规则三），不是错误。
+> 全量多个 head 是**正常状态**（§3 规则三），不是错误。
 > 但它意味着 `upgrade head`（单数）必然失败 —— 这就是 §0 那条警告的由来。
 >
 > 查当前值：
@@ -256,8 +258,9 @@ file_template = %%(year)d%%(month).2d%%(day).2d_%%(hour).2d%%(minute).2d_%%(rev)
 | collect | 5 | `20261027_0100_app_schema` |
 | monitor | 1 | `20261127_1700_cms_ab`（= 公开 head） |
 
-四条线最后在 `20261103_1300_merge_closed`（闭源合流点，纯拓扑、零 DDL）汇成一个 head，
-再由 `20261104_1200_merge_closed_cms` 与公开 head 合到一起。
+（历史模型）四条线曾在 `20261103_1300_merge_closed`（纯拓扑、零 DDL）汇成一个 head，
+再由 `20261104_1200_merge_closed_cms` 与公开 head 合到一起。**v0.6.x 起不再合流，
+闭源支线各自保留 head，上面两个 merge 仅作为历史保留。**
 
 **新增公开迁移不需要动任何锚点。** 公开链往前长，四条支线原地不动——这是 v0.5.11
 之后相对旧模型最大的简化。旧规则「挂载点跟随公开 head，每加一条迁移顺延一次」已作废。
@@ -278,18 +281,18 @@ file_template = %%(year)d%%(month).2d%%(day).2d_%%(hour).2d%%(minute).2d_%%(rev)
 | 视图 | 硬要求 |
 |---|---|
 | 公开子图（`--tracked-only`，pre-commit + CI 必跑） | **恰好 1 个 head、无断链、单根** |
-| 全量（`check-migration-graph.py`） | 允许 1 个以上 head，但每个都必须能沿 `down_revision` 回到公开链；公开子图自身必须完整 |
+| 全量（`check-migration-graph.py`） | 允许多个 head；每条 head 的祖先里至少要有 1 个公开迁移（闭源链生根于公开链）；公开子图自身必须完整 |
 
-全量视图出现 2 个 head 是**正常状态**，不是错误，别为了「看起来整齐」去改闭源文件。
+全量视图出现多个 head 是**正常状态**，不是错误，别为了「看起来整齐」去合流或改闭源文件。
 
-**当前的 2 个 head 是为什么**（2026-11-28）：
+**历史快照：合流模型时期（2026-11-28）曾是这 2 个 head**（现已并入，仅作背景）：
 
 | head | 父节点 | 由来 |
 |---|---|---|
 | `20261104_1200_merge_closed_cms` | `(merge_closed, cms_ab)` | 把闭源合流点与公开 head 重新合到一起 |
 | `20261127_1500_monitor` | `cms_ab` | 单条闭源监控迁移，锚在公开 head 上 |
 
-两个 head 都可达公开链，符合要求。`upgrade heads` 会把它们都升到位。
+当时两个 head 都可达公开链，符合要求。**现在不再新增 merge 迁移**；既有 merge 保留。
 
 > 🔴 **这就是 `upgrade head`（单数）现在必然失败的直接原因。**
 > `head` 是「唯一的 head」的简写，有 2 个时 alembic 抛 `MultipleHeads` 并且
@@ -326,7 +329,10 @@ bootstrap、不入 CI —— 只有当初手工跑过一次。后果是开源用
 > 自查方法：按 §6 在空库跑一遍「git 跟踪视图」的 `upgrade head`。
 > 线上能跑通不代表新装能跑通 —— 这是本次两个事故的共同成因。
 
-### 规则五：合流之后要清理 `alembic_version` 的多余行
+### 规则五：（若你主动做了合流才需要）清理 `alembic_version` 的多余行
+
+> 注：v0.6.x 起不再要求合流，日常无需执行本节。只有在并发新增等场景**主动**跑了
+> `alembic merge` 之后，才需要按本节清理。
 
 `alembic_version` 是**多行**的：每个 head 一行。执行 `upgrade heads` 或 `alembic merge`
 让两个 head 合成一个之后，被合并掉的那个 head **仍然留在表里**——alembic 只是
@@ -439,7 +445,7 @@ git check-ignore -v backend/alembic/versions/crm/2026xxxx_xxxx_crm_add_xxx.py
 
 | 来源 | 处理 |
 |---|---|
-| 新增了一条公开迁移，`merge_closed` 还没收拢它 | **不用管**。全量 2 head 是合流模型的正常状态，`upgrade heads` 两个都会升 |
+| 新增了一条公开迁移，闭源 merge 还没收拢它 | **不用管**。全量多 head 是正常状态，`upgrade heads` 会把它们都升到位，**不需要补 merge** |
 | 两个人同时加了迁移（同一父节点两个子节点） | **要收口**：`alembic merge` |
 
 ```bash
@@ -462,7 +468,7 @@ merge 迁移的 `down_revision` 是元组 `(head1, head2)`，`upgrade()` 留空�
 | 模式 | 迁移数 | head | 硬要求 |
 |---|---:|---|---|
 | `--tracked-only` | 59 | `20261027_0100_app_schema` | 恰好 1 个 head，无断链 |
-| 全量 | 100 | `20261103_1300_merge_closed` | 允许 1 个以上 head，但每个都须可达公开链 |
+| 全量 | 100 | `20261103_1300_merge_closed` | 允许多个 head；每个 head 的祖先里至少有一个公开迁移（生根于公开链） |
 
 | 命令 | 检查什么 | 什么时候跑 |
 |---|---|---|
@@ -781,9 +787,9 @@ SELECT current_database(),
 ### 12.1 提交 PR 前
 
 - [ ] 迁移文件放在**正确的应用目录**
-- [ ] `down_revision` 指向正确视图的 head（公开 → 公开 head；闭源 → 闭源 head）
-- [ ] 若为公开迁移：挂载点 `0035_app_publish` 已顺延，且与迁移**同一次提交**
-- [ ] 顺延后 `alembic_version` **只剩 1 行**（`clean_alembic_version_rows.py` 可查可清）
+- [ ] `down_revision` 指向正确视图的 head（公开 → 公开 head；闭源 → 自己的闭源 head）
+- [ ] 若为公开迁移：只改自己的 `down_revision`，**不补 merge、不碰闭源文件**
+- [ ] 不要求 `alembic_version` 单行；全量多 head 是常态，用 `upgrade heads` 升级
 - [ ] 若为闭源迁移：`git check-ignore -v <file>` 有输出（确实被忽略）
 - [ ] `upgrade()` 与 `downgrade()` 都写全（downgrade 可留最小实现，但不能 `pass` 掉 DDL）
 - [ ] revision 字符串 ≤ 32
@@ -792,7 +798,7 @@ SELECT current_database(),
 
 ### 12.2 发版前
 
-- [ ] 完整工作区 `alembic heads` 唯一
+- [ ] 完整工作区 `alembic heads` 与 `alembic upgrade heads` 预期一致（不再追求唯一）
 - [ ] 备份：`pg_dump` 全库快照（含 `alembic_version`）
 - [ ] 备份后跑 `alembic upgrade heads`，确认 `alembic current` = 期望 head
 - [ ] 抽查 3~5 张新表/新列确实存在
@@ -819,7 +825,7 @@ SELECT current_database(),
 | 完整工作区 head | `PYTHONPATH=backend/src python3 scripts/check-migration-graph.py \| grep head` |
 | 公开仓库 head | `PYTHONPATH=backend/src python3 scripts/check-migration-graph.py --tracked-only \| grep head` |
 | 闭源支线锚点（固定不变） | erp/crm/mes → `20261020_0035_app_publish`；workflow → `20260924_0025_cloud`；collect → `20261027_0100_app_schema` |
-| 闭源合流点 | `20261103_1300_merge_closed`（`ext/`，**不进公开仓库**，已登记 `.gitignore`） |
+| 闭源合并迁移（历史遗留，不再新增） | `20261103_1300_merge_closed` / `20261104_1200_merge_closed_cms` / `20261201_0000_merge_all_heads`（`ext/`，**不进公开仓库**） |
 | 迁移总数 / 公开数 | 见 §1.1 顶部的统计命令 |
 | Python 解释器 | `/www/server/pyporject_evn/cenkor/bin/python3` |
 | 数据库 | 仅 PostgreSQL（`DATABASE_URL_SYNC`，psycopg2） |
@@ -860,6 +866,7 @@ SELECT current_database(),
   `0100_app_schema`（collect），以及锚在公开 head 上的 `cms_ab`（monitor）。
 - **合流点**：`alembic merge` 的产物，把多条 head 收成一个。公开侧 `merge_commerce`、
   闭源侧 `merge_closed` / `merge_closed_cms`，都是纯拓扑、零 DDL。
+  **v0.6.x 起不再要求新增合流点**；上述是历史遗留，保留不动。
 - **视图托管表**：库里是视图、ORM 按同名表映射的对象（20 个 `erp_xxx`）。
 - **方案 D**：应用自带 `schema.sql` 建表，alembic 迁移保留空实现以维持链。
 

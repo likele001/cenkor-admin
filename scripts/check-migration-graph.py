@@ -14,25 +14,26 @@
   · 平白多出一个 head               →  alembic 拒绝执行
 两种都会让「一键部署」表现为「容器全 healthy、数据库一张表都没建」。
 
-本脚本只做四件事：无断链、无重复 revision、head 恰好一个、revision 不超长。
+本脚本只做三件事：无断链、无重复 revision、公开子图恰好 1 个 head。
 
-判定规则（v0.5.11 开源 payment/commerce 后调整）
---------------------------------------------------
+判定规则（v0.6.x 起：不再要求闭源侧合流）
+--------------------------------------------
 硬约束只有一条：**git 跟踪的迁移（公开子图）必须恰好 1 个 head、无断链**。
 公开仓库拉下来要能 `alembic upgrade head` 一把建库，这条破了就是事故。
 
 全量视图（含闭源迁移）**允许多个 head**：闭源应用（erp / crm / mes / workflow /
-collect）是并行开发线，各自一个 head 是正常形态，不必强迫合流。全量视图只额外
-校验一件事 —— 每个 head 都能沿 down_revision 回到公开 head，即没有任何一条
-闭源链是与公开链平行的孤链（那样公开仓库拿到它会断链）。
+collect）是并行开发线，各自维护自己的 head 是正常形态。**不再要求新增一条公开
+迁移就补一个闭源 merge 迁移把 head 合回一个** —— 那是旧模型。全量视图只额外校验
+一件事：每条 head 的祖先里至少有一个 git 跟踪的公开迁移，即闭源链必须生根在公开
+链上（否则在公开仓库里会是断链）。**不要求闭源 head 追上最新的公开 head。**
 
-历史背景：早期是「公开链 + 一条闭源链 + 挂载点顺延」的单 head 模型，
-新增公开迁移必须顺延挂载迁移的 down_revision。v0.5.11 把 payment/commerce
-开源时改成合流迁移（20261103_1200_merge_commerce），闭源侧随后拆成 3 条独立
-链并再次合流（20261103_1300_merge_closed，闭源文件、不进库）。
-这个「挂载点」概念仍未完全退场，见 docs/migrations.md。
+历史背景：更早是「公开链 + 一条闭源链 + 挂载点顺延」的单 head 模型，新增公开迁移
+必须顺延挂载迁移的 down_revision。v0.5.11 开源 payment/commerce 后改成合流迁移，
+此后一段时间靠「公开迁移推进 → 补/续 merge」维持单行 alembic_version，形成
+「每加一条公开迁移就要补一条闭源 merge」的循环。现已取消该要求，全面改用
+`alembic upgrade heads`（复数）。既有历史 merge 迁移保留，不再新增。
 
-完整规则、新增迁移的执行顺序与事故复盘：docs/migrations.md
+完整规则：docs/database-migrations.md；事故复盘：docs/migrations.md
 
 用法
 ----
@@ -227,10 +228,12 @@ def main():
     elif len(pheads) > 1:
         problems.append(("multi_public_head", pheads))
 
-    # 每个 head 都必须能回到公开 head，否则是一条与公开链平行的孤链。
-    if not args.tracked_only and len(pheads) == 1:
-        pub = pheads[0]
-        orphan = [h for h in heads if pub not in ancestors(h, downs)]
+    # 每条 head 的祖先里至少要有 1 个公开迁移 —— 闭源链必须生根在公开链上。
+    # 不再要求闭源 head 追上「最新」公开 head：新增公开迁移后闭源 merge 落后
+    # 是正常状态，`upgrade heads` 会把两条都升到位，不需要补 merge。
+    if not args.tracked_only:
+        public_revs = set(_pr)
+        orphan = [h for h in heads if not (ancestors(h, downs) & public_revs)]
         if orphan:
             problems.append(("orphan_head", orphan))
 
@@ -268,8 +271,8 @@ def main():
             print("  这是最危险的一种：工作区里父节点在、clone 下来不在，")
             print("  本地一切正常，部署时 alembic 直接 KeyError。")
             print()
-            print("  修法：公开迁移只能依赖公开 revision。要接闭源段，")
-            print("  用合流迁移挂到公开 head 上，别直接指向闭源 revision。")
+            print("  修法：公开迁移只能依赖公开 revision，把 down_revision 改指向")
+            print("  公开链上已存在的 revision，别直接指向闭源 revision。")
             print()
         elif kind == "broken":
             print("✗ 断链（down_revision 指向仓库中不存在的迁移）：")
@@ -279,8 +282,8 @@ def main():
                 print("        缺失的 down    = %s" % missing)
             print()
             print("  可能原因：该迁移被提交在了「闭源链」中间，而闭源迁移不进公开仓库。")
-            print("  修法：把它的 down_revision 改挂到公开链的 head 上，"
-                  "并把原闭源子链的挂载点顺延。")
+            print("  修法：把它的 down_revision 改挂到公开链上已存在的 revision；")
+            print("  闭源支线不要挂在某条公开迁移的中间。")
             print()
         elif kind == "no_public_head":
             print("✗ 公开子图没有 head —— 全是环或全断。")
@@ -290,16 +293,18 @@ def main():
             for h in payload:
                 print("    - %s  (%s)" % (h, revs.get(h, "?")))
             print()
-            print("  可能原因：公开链新增了迁移，但没把闭源链的挂载点顺延到新 head，")
+            print("  可能原因：两条公开迁移指向了同一个父 revision（并发新增），")
             print("  或某条公开迁移被误改成依赖闭源 revision。")
-            print("  修法：git 跟踪的迁移必须串成单 head，闭源部分挂在它之下。")
+            print("  修法：公开迁移必须串成单 head；并发新增时用 alembic merge 收口。")
             print()
         elif kind == "orphan_head":
-            print("✗ 有 head 回不到公开链（是一条与公开链平行的孤链）：")
+            print("✗ 有 head 与公开子图完全不连通（闭源链没生根在公开链上）：")
             for h in payload:
                 print("    - %s  (%s)" % (h, revs.get(h, "?")))
             print()
-            print("  每条链最终都必须接在公开 head 之后，否则公开仓库拿到它会断链。")
+            print("  每条闭源链的祖先里至少要有一个 git 跟踪的公开迁移，")
+            print("  否则公开仓库拿到它会断链。新增公开迁移后闭源 head 落后是正常的，")
+            print("  这里只拦「整条闭源链悬空」的情况，不要求它追上最新公开 head。")
             print()
         elif kind == "multi_head":
             print("✗ head 不唯一（公开视图必须恰好 1 个）：")
@@ -311,7 +316,7 @@ def main():
         if args.tracked_only:
             print("✓ 迁移图完整：无断链、无重复、head 唯一（%s）" % heads[0])
         else:
-            print("✓ 迁移图完整：公开子图单 head（%s），全量 %d 个 head 均可达公开链"
+            print("✓ 迁移图完整：公开子图单 head（%s），全量 %d 个 head 均生根于公开链"
                   % (pheads[0], len(heads)))
         return 0
 
