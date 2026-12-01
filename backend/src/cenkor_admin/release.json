@@ -1,5 +1,5 @@
 {
-  "version": "0.6.0",
+  "version": "0.6.1",
   "channel": "stable",
   "released_at": "2026-12-01",
   "notes_url": "https://github.com/likele001/cenkor-admin/releases",
@@ -8,5 +8,5 @@
   "core_pkg_url": "https://github.com/likele001/cenkor-admin/releases/latest",
   "upgrade_docs": "https://github.com/likele001/cenkor-admin/blob/main/docs/upgrade.md",
   "required_platform": ">=0.1.0",
-  "notes": "站点级 AI 隔离：AI 能力（服务商/模型/成本上限）可按站点配置，站点专属优先于全局；新增月度成本闸门，超限只拦本站 AI 写操作。批量生产支持 seo / translate / redistribute 三类条目级 Agent；条目支持跨站复制（可同时翻译）。新增跨站用量报表与按应用用量明细。域名探测改为请求真实站点接口，避免默认站点误判已上线；llms.txt 带城市分站 GEO。"
+  "notes": "条目编辑新增发布时间、摘要、关键词三栏，AI 生成的 SEO 建议可一键回写到条目。公开页补齐 GEO 元信息：JSON-LD 输出 keywords / articleSection / author，HTML 输出 meta keywords，生成式引擎可据此识别主题、栏目与作者。修复采集稿翻译超时：content 同时带 body/text/html 三份正文时会重复翻译三遍导致必然超时，现先归并成单一正文再送模型，翻完按原结构展开；同时放宽长文翻译与 SEO 的超时与输出上限。"
 }
