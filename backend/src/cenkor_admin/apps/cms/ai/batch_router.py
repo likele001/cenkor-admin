@@ -46,10 +46,17 @@ MAX_BRIEF_LEN = 6000
 # ---------------------------------------------------------------------------
 # 出入参
 # ---------------------------------------------------------------------------
+BATCH_KINDS = ("draft", "seo", "translate", "redistribute")
+
+
 class CreateJobIn(BaseModel):
     name: str | None = Field(default=None, max_length=120)
     content_type_id: int
-    topics: list[str] = Field(min_length=1, description="选题/素材，一行一条")
+    kind: str = Field(default="draft", description="draft=选题起草 / seo / translate / redistribute")
+    # kind=draft 时传 topics（选题一行一条）；kind != draft 时传已有条目 id
+    topics: list[str] | None = Field(default=None, description="选题/素材，一行一条")
+    entry_ids: list[int] | None = Field(default=None, description="已有条目 id（seo/translate/redistribute）")
+    channel: str | None = Field(default=None, description="redistribute 的目标渠道")
     lang: str = Field(default="zh-CN", max_length=20)
     concurrency: int = Field(default=1, ge=1, le=4)
 
@@ -60,6 +67,8 @@ class JobOut(BaseModel):
     name: str
     content_type_id: int
     content_type_key: str
+    kind: str = "draft"
+    channel: str | None = None
     status: str
     lang: str
     total: int
@@ -102,6 +111,8 @@ def _job_out(j: CmsAiBatchJob) -> JobOut:
         name=j.name,
         content_type_id=j.content_type_id,
         content_type_key=j.content_type_key,
+        kind=j.kind or "draft",
+        channel=j.channel,
         status=j.status,
         lang=j.lang,
         total=j.total,
@@ -167,22 +178,46 @@ async def create_job(
     if ct is None:
         raise HTTPException(404, "内容类型不存在（或不属于当前站点）")
 
-    # 清洗选题：去空行、去重（保持原序）、逐条截断
-    seen: set[str] = set()
-    topics: list[str] = []
-    for raw in body.topics:
-        t = (raw or "").strip()
-        if not t:
-            continue
-        key = t[:200]
-        if key in seen:
-            continue
-        seen.add(key)
-        topics.append(t[:MAX_BRIEF_LEN])
-    if not topics:
-        raise HTTPException(422, "选题列表为空")
-    if len(topics) > MAX_TOPICS:
-        raise HTTPException(422, f"一个批次最多 {MAX_TOPICS} 篇，请拆成多批")
+    kind = body.kind or "draft"
+    if kind not in BATCH_KINDS:
+        raise HTTPException(422, f"kind 无效，可选：{'/'.join(BATCH_KINDS)}")
+
+    from cenkor_admin.apps.cms.ai.redistribute import CHANNELS as _CHANNELS
+
+    if kind == "draft":
+        # 清洗选题：去空行、去重（保持原序）、逐条截断
+        seen: set[str] = set()
+        topics: list[str] = []
+        for raw in body.topics or []:
+            t = (raw or "").strip()
+            if not t:
+                continue
+            key = t[:200]
+            if key in seen:
+                continue
+            seen.add(key)
+            topics.append(t[:MAX_BRIEF_LEN])
+        if not topics:
+            raise HTTPException(422, "选题列表为空")
+        if len(topics) > MAX_TOPICS:
+            raise HTTPException(422, f"一个批次最多 {MAX_TOPICS} 篇，请拆成多批")
+    else:
+        # 条目级批量：校验条目存在且属于当前站点，items 存 entry:<id>
+        if not body.entry_ids:
+            raise HTTPException(422, "kind 不为 draft 时必须提供 entry_ids")
+        if kind == "redistribute" and (not body.channel or body.channel not in _CHANNELS):
+            raise HTTPException(422, f"channel 无效，可选：{'/'.join(_CHANNELS)}")
+        from cenkor_admin.apps.cms.models import Entry
+
+        ids = body.entry_ids[:MAX_TOPICS]
+        rows = (await db.execute(
+            select(Entry.id).where(Entry.id.in_(ids), Entry.deleted_at.is_(None))
+        )).scalars().all()
+        existing = set(rows)
+        missing = [i for i in ids if i not in existing]
+        if missing:
+            raise HTTPException(422, f"条目不存在或已删除：{missing[:5]}")
+        topics = [f"entry:{i}" for i in ids]
 
     name = (body.name or "").strip() or f"{ct.name} · {datetime.now(UTC):%m-%d %H:%M}"
     job = CmsAiBatchJob(
@@ -190,6 +225,8 @@ async def create_job(
         name=name[:120],
         content_type_id=ct.id,
         content_type_key=ct.key,
+        kind=kind,
+        channel=body.channel if kind == "redistribute" else None,
         status="pending",
         lang=body.lang,
         total=len(topics),

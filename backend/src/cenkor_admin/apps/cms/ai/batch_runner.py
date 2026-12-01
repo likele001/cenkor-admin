@@ -163,7 +163,7 @@ async def _claim_concurrent(job_id: int, concurrency: int) -> int:
 
 
 async def _process_item(job_id: int, item: dict[str, Any]) -> None:
-    """起草一篇并落库。任何异常都记在 item 上，不往外抛。"""
+    """按批次 Agent 类型处理一篇并落库。任何异常都记在 item 上，不往外抛。"""
     item_id = item["id"]
     try:
         async with AsyncSessionLocal() as db:
@@ -171,73 +171,162 @@ async def _process_item(job_id: int, item: dict[str, Any]) -> None:
             if job is None:
                 raise RuntimeError("批次不存在")
 
-            draft = await copilot.draft_entry(
-                db,
-                job.content_type_id,
-                item["brief"],
-                created_by=job.created_by,
-                lang=job.lang,
-            )
-
-            # 起草后落库前查重：命中高相似直接跳过，避免重复产出线上内容
-            try:
-                dups = await copilot.detect_duplicates(
-                    db,
-                    draft["title"],
-                    draft.get("content") or {},
-                    content_type_id=job.content_type_id,
-                    threshold=0.8,
-                    limit=3,
-                )
-            except Exception as exc:
-                logger.warning("cms.ai.batch.dedup_failed item={} err={}", item_id, str(exc))
-                dups = []
-            hit = next((d for d in dups if d.get("is_duplicate")), None)
-            if hit is not None:
-                await db.execute(
-                    update(CmsAiBatchItem)
-                    .where(CmsAiBatchItem.id == item_id)
-                    .values(
-                        status="skipped",
-                        error=f"查重命中：与《{hit['title']}》高度相似（相似度 {hit['score']}）",
-                        finished_at=datetime.now(UTC),
-                    )
-                )
-                await db.commit()
-                logger.info(
-                    "cms.ai.batch.item_dedup_skip job={} item={} hit={}",
-                    job_id, item_id, hit["entry_id"],
-                )
-                return
-
-            entry = await copilot.create_entry_from_draft(db, draft, created_by=job.created_by)
-
-            meta = draft.get("_meta") or {}
-            await db.execute(
-                update(CmsAiBatchItem)
-                .where(CmsAiBatchItem.id == item_id)
-                .values(
-                    status="done",
-                    entry_id=entry.id,
-                    title=(entry.title or "")[:200],
-                    tokens_in=int(meta.get("tokens_in") or 0),
-                    tokens_out=int(meta.get("tokens_out") or 0),
-                    error=None,
-                    finished_at=datetime.now(UTC),
-                )
-            )
-            await db.execute(
-                update(CmsAiBatchJob)
-                .where(CmsAiBatchJob.id == job_id)
-                .values(succeeded=CmsAiBatchJob.succeeded + 1)
-            )
-            await db.commit()
-        logger.info("cms.ai.batch.item_done job={} item={}", job_id, item_id)
-
+            kind = job.kind or "draft"
+            if kind == "draft":
+                await _process_draft(db, job, item)
+            elif kind == "seo":
+                await _process_seo(db, job, item)
+            elif kind == "translate":
+                await _process_translate(db, job, item)
+            elif kind == "redistribute":
+                await _process_redistribute(db, job, item)
+            else:
+                raise RuntimeError(f"未知 Agent 类型: {kind}")
     except Exception as exc:
         msg = f"{type(exc).__name__}: {exc}"[:2000]
         logger.warning("cms.ai.batch.item_failed job={} item={} err={}", job_id, item_id, msg)
         await _fail_item(item_id, msg)
+
+
+async def _process_draft(db: AsyncSession, job: CmsAiBatchJob, item: dict[str, Any]) -> None:
+    """起草一篇并落库（原逻辑）。"""
+    item_id = item["id"]
+    draft = await copilot.draft_entry(
+        db,
+        job.content_type_id,
+        item["brief"],
+        created_by=job.created_by,
+        lang=job.lang,
+    )
+
+    # 起草后落库前查重：命中高相似直接跳过，避免重复产出线上内容
+    try:
+        dups = await copilot.detect_duplicates(
+            db,
+            draft["title"],
+            draft.get("content") or {},
+            content_type_id=job.content_type_id,
+            threshold=0.8,
+            limit=3,
+        )
+    except Exception as exc:
+        logger.warning("cms.ai.batch.dedup_failed item={} err={}", item_id, str(exc))
+        dups = []
+    hit = next((d for d in dups if d.get("is_duplicate")), None)
+    if hit is not None:
+        await db.execute(
+            update(CmsAiBatchItem)
+            .where(CmsAiBatchItem.id == item_id)
+            .values(
+                status="skipped",
+                error=f"查重命中：与《{hit['title']}》高度相似（相似度 {hit['score']}）",
+                finished_at=datetime.now(UTC),
+            )
+        )
+        await db.commit()
+        logger.info(
+            "cms.ai.batch.item_dedup_skip job={} item={} hit={}",
+            job.id, item_id, hit["entry_id"],
+        )
+        return
+
+    entry = await copilot.create_entry_from_draft(db, draft, created_by=job.created_by)
+
+    meta = draft.get("_meta") or {}
+    await _mark_item_done(db, job, item, entry_id=entry.id, title=(entry.title or "")[:200], meta=meta)
+    logger.info("cms.ai.batch.item_done job={} item={}", job.id, item_id)
+
+
+async def _process_seo(db: AsyncSession, job: CmsAiBatchJob, item: dict[str, Any]) -> None:
+    """给已有草稿条目生成 SEO 建议并合并写回。只处理草稿，不自动发布。"""
+    from cenkor_admin.apps.cms.models import Entry
+
+    entry = await db.get(Entry, int(item["brief"].split(":", 1)[1]))
+    if entry is None:
+        raise RuntimeError(f"条目不存在: {item['brief']}")
+    if entry.status != "draft":
+        raise RuntimeError(f"条目状态 {entry.status}，仅草稿可跑 SEO 批")
+    result = await copilot.suggest_seo(db, entry, created_by=job.created_by, lang=job.lang)
+    seo = dict(entry.seo or {})
+    seo.update(result["seo"])
+    entry.seo = seo
+    await _mark_item_done(db, job, item, entry_id=entry.id, title=f"SEO {entry.title[:190]}", meta={})
+
+
+async def _process_translate(db: AsyncSession, job: CmsAiBatchJob, item: dict[str, Any]) -> None:
+    """把条目翻译到 job.lang，译文保持草稿。"""
+    from cenkor_admin.apps.cms.models import Entry
+
+    entry = await db.get(Entry, int(item["brief"].split(":", 1)[1]))
+    if entry is None:
+        raise RuntimeError(f"条目不存在: {item['brief']}")
+    results = await copilot.translate_entry(
+        db, entry, [job.lang], created_by=job.created_by
+    )
+    ok = any(v.get("ok") for v in results.values())
+    if not ok:
+        err = "、".join(
+            f"{k}: {v.get('error') or '未知错误'}" for k, v in results.items()
+        )
+        raise RuntimeError(err or "翻译失败")
+    await _mark_item_done(db, job, item, entry_id=entry.id, title=f"翻译{job.lang} {entry.title[:160]}", meta={})
+
+
+async def _process_redistribute(db: AsyncSession, job: CmsAiBatchJob, item: dict[str, Any]) -> None:
+    """把条目改写成指定渠道体裁，产出新草稿（不自动推送平台）。"""
+    from cenkor_admin.apps.cms.ai.redistribute import redistribute_entry
+    from cenkor_admin.apps.cms.models import Entry
+
+    entry = await db.get(Entry, int(item["brief"].split(":", 1)[1]))
+    if entry is None:
+        raise RuntimeError(f"条目不存在: {item['brief']}")
+    result = await redistribute_entry(
+        db, entry, channel=job.channel or "", lang=job.lang, created_by=job.created_by
+    )
+    # 改编产物是新内容：落成草稿条目，人工签发后再考虑推送
+    draft = {
+        "content_type_id": job.content_type_id,
+        "title": str(result.get("title") or entry.title)[:200],
+        "content": {"body": str(result.get("body") or "")},
+        "custom_fields": {},
+        "seo": dict(entry.seo or {}),
+        "_brief": f"渠道改编 {job.channel}，源自《{entry.title}》",
+    }
+    new_entry = await copilot.create_entry_from_draft(
+        db, draft, created_by=job.created_by, ai_origin="redistribute"
+    )
+    await _mark_item_done(db, job, item, entry_id=new_entry.id, title=(new_entry.title or "")[:200], meta={})
+
+
+async def _mark_item_done(
+    db: AsyncSession,
+    job: CmsAiBatchJob,
+    item: dict[str, Any],
+    *,
+    entry_id: int,
+    title: str,
+    meta: dict[str, Any],
+) -> None:
+    """把 item 标为 done，并累计批次成功数（含 commit）。"""
+    await db.execute(
+        update(CmsAiBatchItem)
+        .where(CmsAiBatchItem.id == item["id"])
+        .values(
+            status="done",
+            entry_id=entry_id,
+            title=title,
+            tokens_in=int(meta.get("tokens_in") or 0),
+            tokens_out=int(meta.get("tokens_out") or 0),
+            error=None,
+            finished_at=datetime.now(UTC),
+        )
+    )
+    await db.execute(
+        update(CmsAiBatchJob)
+        .where(CmsAiBatchJob.id == job.id)
+        .values(succeeded=CmsAiBatchJob.succeeded + 1)
+    )
+    await db.commit()
 
 
 async def _fail_item(item_id: int, error: str) -> None:
