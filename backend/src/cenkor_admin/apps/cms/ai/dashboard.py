@@ -236,6 +236,27 @@ async def _usage_stats(db: AsyncSession, sid: int) -> dict[str, Any]:
         )
     ).all()
 
+    # 按应用（SKU）聚合：params->>'app_key'。调用方没带 app_key 的记录归入 _other，
+    # 保证「总量 = 各应用之和」永远对得上，对账不会被漏掉的一截卡住。
+    by_site_app = (
+        await db.execute(
+            text(
+                """
+                SELECT coalesce(params->>'app_key', '_other') AS app_key,
+                       count(*) AS calls,
+                       coalesce(sum(tokens_in + tokens_out), 0) AS tokens,
+                       coalesce(sum(cost), 0) AS cost,
+                       coalesce(avg(latency_ms), 0) AS avg_latency_ms
+                  FROM cms_ai_generations
+                 WHERE site_id = :sid AND status = 'ok'
+                   AND created_at >= date_trunc('month', now())
+                 GROUP BY 1 ORDER BY calls DESC
+                """
+            ),
+            {"sid": sid},
+        )
+    ).all()
+
     return {
         "today_calls": int(row[0] or 0),
         "today_tokens": int(row[1] or 0),
@@ -251,6 +272,16 @@ async def _usage_stats(db: AsyncSession, sid: int) -> dict[str, Any]:
                 "avg_latency_ms": int(r[4] or 0),
             }
             for r in by_kind
+        ],
+        "by_site_app": [
+            {
+                "app_key": r[0],
+                "calls": int(r[1]),
+                "tokens": int(r[2]),
+                "cost": float(r[3] or 0),
+                "avg_latency_ms": int(r[4] or 0),
+            }
+            for r in by_site_app
         ],
     }
 
@@ -442,3 +473,72 @@ async def ai_dashboard(
         "prompts": await _prompt_stats(db),
         "generated_at": datetime.now(UTC).isoformat(),
     }
+
+
+@router.get("/usage/sites", summary="AI 用量 · 按站点聚合（跨站）")
+async def ai_usage_by_sites(
+    db: AsyncSession = Depends(get_db),
+    _user: auth_models.User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """跨站报表：每站的本月调用 / token / 成本 / 平均耗时 + 近 30 天趋势。
+
+    这是站群运营视角 —— 单个站点驾驶舱（/dashboard）回答「本站怎么样」，
+    这里回答「哪个站烧钱、哪个站在涨」。原生 SQL + site_scope_bypass：
+    cms_ai_generations 是归属表，跨站聚合必须绕过站点过滤，否则永远只看到
+    当前站。
+    """
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT site_id,
+                       count(*) FILTER (WHERE created_at >= date_trunc('month', now())) AS month_calls,
+                       coalesce(sum(tokens_in + tokens_out) FILTER (
+                           WHERE created_at >= date_trunc('month', now())), 0)            AS month_tokens,
+                       coalesce(sum(cost) FILTER (
+                           WHERE created_at >= date_trunc('month', now())), 0)            AS month_cost,
+                       coalesce(avg(latency_ms) FILTER (
+                           WHERE created_at >= date_trunc('month', now())), 0)            AS avg_latency_ms
+                  FROM cms_ai_generations
+                 WHERE status = 'ok'
+                 GROUP BY site_id
+                 ORDER BY month_cost DESC
+                """
+            )
+        )
+    ).all()
+
+    trend_rows = (
+        await db.execute(
+            text(
+                """
+                SELECT site_id, to_char(created_at, 'YYYY-MM-DD') AS day, count(*) AS calls
+                  FROM cms_ai_generations
+                 WHERE status = 'ok' AND created_at >= now() - interval '29 days'
+                 GROUP BY site_id, day ORDER BY site_id, day
+                """
+            )
+        )
+    ).all()
+
+    trends: dict[int, dict[str, int]] = {}
+    for sid, day, calls in trend_rows:
+        trends.setdefault(sid, {})[day] = int(calls)
+
+    out = []
+    for sid, month_calls, month_tokens, month_cost, latency in rows:
+        with site_scope_bypass():
+            site = await _site_info(db, sid)
+        out.append(
+            {
+                "site_id": sid,
+                "site_name": site["name"],
+                "site_key": site["key"],
+                "month_calls": int(month_calls or 0),
+                "month_tokens": int(month_tokens or 0),
+                "month_cost": float(month_cost or 0),
+                "avg_latency_ms": int(latency or 0),
+                "trend": trends.get(sid, {}),
+            }
+        )
+    return {"sites": out, "generated_at": datetime.now(UTC).isoformat()}
