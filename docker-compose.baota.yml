@@ -72,6 +72,8 @@ services:
       S3_ENDPOINT: http://minio:9000
     ports:
       - "127.0.0.1:${BACKEND_HOST_PORT:-8002}:8000"
+    volumes:
+      - ./docs:/app/docs:ro
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }

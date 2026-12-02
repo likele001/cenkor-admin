@@ -79,6 +79,10 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
 COPY backend/alembic.ini ./alembic.ini
 COPY backend/alembic ./alembic
 
+# 系统更新日志的唯一事实源：内置一份到 /app/docs/CHANGELOG.md，autolog 启动后即可同步；
+# 也可用 compose 挂载 ./docs:/app/docs:ro 覆盖（改 md 不必重建镜像）。
+COPY docs/CHANGELOG.md ./docs/CHANGELOG.md
+
 # 容器入口：启动前自动迁移 + 首次自动灌种子数据（免去手动 exec 两条命令）
 COPY docker/fullstack/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh

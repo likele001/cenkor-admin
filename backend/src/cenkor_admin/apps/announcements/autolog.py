@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from cenkor_admin.apps.announcements.models import Announcement
 from cenkor_admin.core.db import AsyncSessionLocal
@@ -28,6 +28,8 @@ log = structlog.get_logger()
 # CHANGELOG 候选路径：环境变量 > 仓库根推断 > cwd 相对 > 绝对路径兜底
 _CANDIDATES = [
     Path(__file__).resolve().parents[5] / "docs" / "CHANGELOG.md",  # backend/src/cenkor_admin/apps/x.py → 仓库根
+    Path("/app/docs/CHANGELOG.md"),  # 容器内：镜像内置或 compose 挂载 ./docs:/app/docs
+    Path.cwd() / "docs" / "CHANGELOG.md",
     Path("../docs/CHANGELOG.md"),
     Path("/www/wwwroot/cenkor-admin/docs/CHANGELOG.md"),
 ]
@@ -183,6 +185,14 @@ async def sync_if_changed(*, force: bool = False) -> bool:
 
     # 查目标公告：优先找已带托管区块的（唯一），否则找 pinned 的日志公告
     async with AsyncSessionLocal() as db:
+        # 多 worker（uvicorn --workers N）首次启动并发时，串行化「查 → 建 → 写」，
+        # 否则每个 worker 都可能各建一条公告。PG 事务级咨询锁，提交即释放。
+        try:
+            if db.bind is not None and db.bind.dialect.name == "postgresql":
+                await db.execute(text("SELECT pg_advisory_xact_lock(873421)"))
+        except Exception:  # 拿不到锁不阻塞同步，退回原行为
+            pass
+
         row = (await db.execute(
             select(Announcement)
             .where(
@@ -207,9 +217,18 @@ async def sync_if_changed(*, force: bool = False) -> bool:
                 .limit(1)
             )).scalar()
             if row is None:
-                log.warning("announcements.autolog.no_target_announcement")
-                _last_fp = fp
-                return False
+                # 全新建库（如 Docker 首次部署）没有宿主公告：自动建一条，后续同步都写它
+                row = Announcement(
+                    title="Cenkor Admin 系统更新日志",
+                    summary=f"项目级系统更新与维护记录（截至 {latest}）",
+                    content="<h2>Cenkor Admin 系统更新日志</h2>\n" + block,
+                    category="system",
+                    priority="normal",
+                    is_pinned=True,
+                    is_published=True,
+                )
+                db.add(row)
+                log.info("announcements.autolog.created")
             if "AUTOLOG:START" not in (row.content or ""):
                 anchor = "<h3>一、项目里程碑</h3>"
                 if anchor in row.content:

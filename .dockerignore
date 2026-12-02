@@ -38,7 +38,8 @@ deploy/nginx/certs
 # 无关构建产物
 backend/tests
 tests
-docs
+docs/*
+!docs/CHANGELOG.md
 release
 *.zip
 *.log

@@ -111,6 +111,8 @@ services:
       minio:    { condition: service_healthy }
     ports:
       - "${FS_BACKEND_PORT:-8001}:8000"
+    volumes:
+      - ./docs:/app/docs:ro
     command: uvicorn cenkor_admin.main:app --host 0.0.0.0 --port 8000 --workers 4
 
   celery-worker:

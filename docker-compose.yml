@@ -79,6 +79,7 @@ services:
         condition: service_healthy
     volumes:
       - ./backend/src:/app/src
+      - ./docs:/app/docs:ro
     command: uvicorn cenkor_admin.main:app --host 0.0.0.0 --port 8000 --reload
 
   admin-web:
@@ -121,8 +122,9 @@ services:
     container_name: cenkor-nginx
     restart: unless-stopped
     ports:
-      - "80:80"
-      - "443:443"
+      # 宿主机 80/443 常被宝塔 nginx / 系统 nginx 占用，冲突时在 .env 改这两个值即可
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
     volumes:
       - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./deploy/nginx/certs:/etc/nginx/certs:ro
