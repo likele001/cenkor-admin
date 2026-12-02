@@ -88,12 +88,23 @@ bash scripts/reset-admin-password.sh --password '你的新口令'  # 或指定�
 
 ## 快速启动（开发）
 
-> 仅用于**本地开发机**（后端 `--reload` 热重载 + 前端 dev server）。**部署到公网请看下面的「生产部署（核心）」。**
+> ⛔ **不要在服务器上执行本节。** 这里跑的是开发编排（`docker-compose.yml`）：
+> 前端是 Vite dev server、后端是 `uvicorn --reload`，并且会**额外启动一个 nginx 容器抢占宿主机 80/443**。
+> 服务器上已有宝塔 / 系统 nginx 时，必然报 `failed to bind host port 0.0.0.0:80`。
+> 部署到服务器请用上面的「一键部署（Docker，推荐）」或下面的「生产部署（核心）」。
+>
+> 怎么判断自己跑错了：容器名是 `cenkor-nginx` / `cenkor-admin-web` 就说明是开发编排；
+> 正确的全栈容器名一律以 `cenkorfs-` 开头。
+
+仅用于**本地开发机**：
 
 ```bash
 cp .env.example .env
-docker compose up -d
+docker compose -f docker-compose.yml up -d   # 显式指定文件，避免误跑成部署
 ```
+
+> 开发机的 80/443 也被占用时（比如本地装了 nginx）：
+> `HTTP_PORT=8080 HTTPS_PORT=8443 docker compose -f docker-compose.yml up -d`。
 
 - 管理后台：http://localhost:5173
 - 用户中心：http://localhost:5175（`npm run dev:portal`）
