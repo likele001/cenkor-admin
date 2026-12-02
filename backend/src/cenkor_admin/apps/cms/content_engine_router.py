@@ -1024,7 +1024,21 @@ async def get_entry(entry_id: int, db: AsyncSession = Depends(get_db)):
     obj = await db.get(models.Entry, entry_id)
     if not obj or obj.deleted_at:
         raise HTTPException(404, "Entry not found")
-    return _entry_to_dict(obj)
+    data = _entry_to_dict(obj)
+    # 标签关联单独一张表，_entry_to_dict 里没有。缺了 tag_ids，编辑器打开时
+    # 所有标签都是未勾选状态；用户再点一次保存，会用空数组把这批关联删掉。
+    data["tag_ids"] = [
+        int(tid)
+        for tid in (
+            await db.execute(
+                select(models.ContentTag.tag_id).where(
+                    models.ContentTag.content_id == entry_id,
+                    models.ContentTag.content_type_id == obj.content_type_id,
+                )
+            )
+        ).scalars().all()
+    ]
+    return data
 
 
 @router.patch("/entries/{entry_id}", response_model=dict[str, Any])
