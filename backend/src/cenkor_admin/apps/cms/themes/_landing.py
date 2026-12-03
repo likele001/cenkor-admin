@@ -102,6 +102,7 @@ FOOTER = """<footer class="site-footer">
       <a href="{{ base_url }}/llms.txt">llms.txt</a>
       · <a href="{{ base_url }}/sitemap.xml">sitemap</a>
       {% if theme.show_nav %}· <a href="{{ url('search') }}">搜索</a>{% endif %}
+      · <a href="/account">会员中心</a>
     </p>
   </div>
 </footer>

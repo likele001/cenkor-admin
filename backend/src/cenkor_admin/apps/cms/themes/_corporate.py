@@ -7,8 +7,8 @@
 * 卡片带顶部色条，视觉上区分内容类型
 * 页脚三列（品牌 / 导航 / 联系方式），带备案号位
 
-这些差异靠 CSS 做不出来，必须动模板，所以覆盖得比 blog 多一个
-``list.html`` 和 ``page.html``。
+这些差异靠 CSS 做不出来，必须动模板，所以页面级模板
+（``list.html`` / ``detail.html`` / ``page.html`` / ``404.html``）全部自带。
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ MANIFEST_JSON = """{
   ],
   "changelog": "1.1.0 \u65b0\u589e stats \u6570\u5b57\u7edf\u8ba1\u7ec4\u4ef6\uff08iframe \u6c99\u7bb1\uff0c\u96f6\u540c\u6e90\u811a\u672c\uff09",
   "files": [
-    "layout.html", "list.html", "page.html",
+    "layout.html", "list.html", "detail.html", "page.html", "404.html",
     "partials/header.html", "partials/footer.html", "partials/card.html",
     "widgets/stats.html", "widgets/stats.js",
     "assets/style.css"
@@ -89,6 +89,7 @@ HEADER = """<header class="site-header">
     </nav>
     <div class="header-actions">
       <a class="nav-search" href="{{ url('search') }}" aria-label="搜索">搜索</a>
+      <a class="nav-search" href="/account">会员中心</a>
       {% if theme.hero_cta_text %}
       <a class="btn btn-accent" href="{{ theme.hero_cta_url or '/contact/' }}">{{ theme.hero_cta_text }}</a>
       {% endif %}
@@ -411,11 +412,67 @@ WIDGET_STATS_JS = """(function () {
 })();
 """
 
+DETAIL = """{% extends "layout.html" %}
+{% block content %}
+<article class="post page-article">
+  <header class="post-head">
+    <h1>{{ item.title }}</h1>
+    <div class="post-meta">
+      {% if item.category %}<a class="chip" href="{{ item.category.url }}">{{ item.category.name }}</a>{% endif %}
+      {% if item.published_at %}<time datetime="{{ item.published_at }}">{{ item.published_at|date }}</time>{% endif %}
+      {% if item.view_count %}<span class="muted">{{ item.view_count }} 次阅读</span>{% endif %}
+      {% if item.ai_generated %}<span class="badge">AI 辅助生成 · 已人工审核</span>{% endif %}
+    </div>
+  </header>
+  {% if item.cover %}<img class="post-cover" src="{{ item.cover|asset_url }}" alt="{{ item.title }}">{% endif %}
+  <div class="post-body">{{ item.body_html|safe }}</div>
+  {% if item.tags %}<div class="chips">{% for t in item.tags %}<span class="chip">{{ t }}</span>{% endfor %}</div>{% endif %}
+</article>
+
+{% include "partials/comments.html" %}
+
+{% set rel = related(item, 3) %}
+{% if rel %}
+<section class="section">
+  <h2 class="section-title">相关内容</h2>
+  <div class="cards">
+    {% for r in rel %}{% include "partials/card.html" %}{% endfor %}
+  </div>
+</section>
+{% endif %}
+{% endblock %}"""
+
+NOT_FOUND = """<!DOCTYPE html>
+<html lang="{{ (site.locale or 'zh-CN') }}" data-nav="{{ theme.nav_style }}">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{ page.full_title }}</title>
+<meta name="robots" content="noindex">
+<style>{{ theme_css|safe }}</style>
+<style>:root{--brand:{{ theme.brand_color }};--accent:{{ theme.accent_color }}}</style>
+</head>
+<body>
+{% include "partials/header.html" %}
+<main class="container">
+  <div class="notfound">
+    <h1>404</h1>
+    <p>页面不存在或已下线。</p>
+    <p><a class="btn btn-primary" href="{{ url('home') }}">返回首页</a></p>
+  </div>
+</main>
+{% include "partials/footer.html" %}
+</body>
+</html>"""
+
+
 FILES: dict[str, str] = {
     "theme.json": MANIFEST_JSON,
     "layout.html": LAYOUT,
     "list.html": LIST,
+    "detail.html": DETAIL,
     "page.html": PAGE,
+    "404.html": NOT_FOUND,
     "partials/header.html": HEADER,
     "partials/footer.html": FOOTER,
     "partials/card.html": CARD,

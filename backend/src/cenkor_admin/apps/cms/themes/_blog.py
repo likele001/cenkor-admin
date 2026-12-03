@@ -7,10 +7,8 @@
 * 标题用衬线字体，正文仍是系统无衬线 —— 中文衬线在低分屏上糊，只给标题用
 * 侧栏可选（``show_sidebar``），开了就变成 768 + 280 两栏
 
-因为 default 的 ``list.html`` / ``detail.html`` 已经够用，这里**只覆盖**：
-``layout.html`` / ``partials/header.html`` / ``partials/footer.html`` /
-``partials/card.html`` / ``assets/style.css``。
-少覆盖一个文件，将来 default 修 bug 时就少一处要同步。
+页面级模板（``list.html`` / ``detail.html`` / ``page.html`` / ``404.html``）
+全部自带，主题包导出即为完整站点，不再依赖 default 回落。
 """
 
 from __future__ import annotations
@@ -42,6 +40,10 @@ MANIFEST_JSON = """{
   ],
   "changelog": "1.0.0 \u9996\u53d1",
   "files": [
+    "list.html",
+    "detail.html",
+    "page.html",
+    "404.html",
     "layout.html",
     "partials/header.html",
     "partials/footer.html",
@@ -108,6 +110,7 @@ HEADER = """<header class="site-header">
       <a href="{{ item.url }}" target="{{ item.target }}">{{ item.label }}</a>
       {% endfor %}
       <a href="{{ url('search') }}">搜索</a>
+      <a href="/account">会员中心</a>
     </nav>
   </div>
 </header>
@@ -274,9 +277,94 @@ main.container { padding-top: 40px; padding-bottom: 64px; }
 }
 """
 
+LIST = """{% extends "layout.html" %}
+{% block content %}
+<section class="section">
+  {% if page.title and page.kind != 'home' %}<h1 class="section-title">{{ page.title }}</h1>{% endif %}
+  {% if page.description %}<p class="section-desc">{{ page.description }}</p>{% endif %}
+  <div class="cards">
+    {% for r in items %}
+      {% include "partials/card.html" %}
+    {% else %}
+      <p class="empty">暂无内容</p>
+    {% endfor %}
+  </div>
+  {% include "partials/pagination.html" %}
+</section>
+{% endblock %}"""
+
+DETAIL = """{% extends "layout.html" %}
+{% block content %}
+<article class="post">
+  <header class="post-head">
+    <h1>{{ item.title }}</h1>
+    <div class="post-meta">
+      {% if item.category %}<a class="chip" href="{{ item.category.url }}">{{ item.category.name }}</a>{% endif %}
+      {% if item.published_at %}<time datetime="{{ item.published_at }}">{{ item.published_at|date }}</time>{% endif %}
+      {% if item.view_count %}<span class="muted">{{ item.view_count }} 次阅读</span>{% endif %}
+      {% if item.ai_generated %}<span class="badge">AI 辅助生成 · 已人工审核</span>{% endif %}
+    </div>
+  </header>
+  {% if item.cover %}<img class="post-cover" src="{{ item.cover|asset_url }}" alt="{{ item.title }}">{% endif %}
+  <div class="post-body">{{ item.body_html|safe }}</div>
+  {% if item.tags %}<div class="chips">{% for t in item.tags %}<span class="chip">{{ t }}</span>{% endfor %}</div>{% endif %}
+</article>
+
+{% include "partials/comments.html" %}
+
+{% set rel = related(item, 3) %}
+{% if rel %}
+<section class="section">
+  <h2 class="section-title">相关阅读</h2>
+  <div class="cards">
+    {% for r in rel %}{% include "partials/card.html" %}{% endfor %}
+  </div>
+</section>
+{% endif %}
+{% endblock %}"""
+
+PAGE = """{% extends "layout.html" %}
+{% block content %}
+<article class="post">
+  <header class="post-head">
+    <h1>{{ item.title }}</h1>
+  </header>
+  {% if item.cover %}<img class="post-cover" src="{{ item.cover|asset_url }}" alt="{{ item.title }}">{% endif %}
+  <div class="post-body">{{ item.body_html|safe }}</div>
+</article>
+{% endblock %}"""
+
+NOT_FOUND = """<!DOCTYPE html>
+<html lang="{{ (site.locale or 'zh-CN') }}" data-font="{{ theme.font_scale }}">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{ page.full_title }}</title>
+<meta name="robots" content="noindex">
+<style>{{ theme_css|safe }}</style>
+<style>:root{--brand:{{ theme.brand_color }};--paper:{{ theme.paper_color }};--maxw:{{ theme.content_width }}px}</style>
+</head>
+<body>
+{% include "partials/header.html" %}
+<main class="container">
+  <div class="notfound">
+    <h1>404</h1>
+    <p>页面不存在或已下线。</p>
+    <p><a class="btn btn-primary" href="{{ url('home') }}">返回首页</a></p>
+  </div>
+</main>
+{% include "partials/footer.html" %}
+</body>
+</html>"""
+
+
 FILES: dict[str, str] = {
     "theme.json": MANIFEST_JSON,
     "layout.html": LAYOUT,
+    "list.html": LIST,
+    "detail.html": DETAIL,
+    "page.html": PAGE,
+    "404.html": NOT_FOUND,
     "partials/header.html": HEADER,
     "partials/footer.html": FOOTER,
     "partials/card.html": CARD,

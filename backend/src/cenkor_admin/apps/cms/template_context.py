@@ -866,13 +866,72 @@ class TemplateContext:
         )
         return f"{self.base}{path}"
 
+    # ------------------------------------------------------------ 12b. feature
+
+    @cms_api
+    def feature(self, name: str = "") -> bool:
+        """站点功能开关（member_post / comments 等）。
+
+        默认值取自 ``feature_flags.FEATURES``，未登记的 key 返回 False ——
+        模板里写错名字时宁可少一块，也不要误开功能。
+        """
+        from cenkor_admin.apps.cms.feature_flags import FEATURES
+
+        key = (name or "").strip()
+        if key not in FEATURES:
+            return False
+        raw = self._site_dict().get("features") or {}
+        if not isinstance(raw, dict):
+            raw = {}
+        return bool(raw.get(key, FEATURES[key]["default"]))
+
     # ------------------------------------------------------------ 13. comments
 
     @cms_api
-    def comments(self, target: Any = None, limit: int = 20) -> list[dict[str, Any]]:
-        """评论：P0 先返回空（评论表尚未建），接口先占位，模板可以照着写。"""
-        _ = (target, limit)
-        return []
+    def comments(self, target: Any = None, limit: int = 50) -> list[dict[str, Any]]:
+        """某条内容已通过审核的评论（按时间正序）。
+
+        ``target`` 传 ``item``：用它的 ``type``（内容类型 key）和 ``id`` 定位。
+        评论功能没开、目标不合法、评论表还没建时一律返回空列表 —— 模板不需要
+        为「这个功能可能不存在」写额外判断。
+        """
+        if not self.feature("comments") or not isinstance(target, dict):
+            return []
+        try:
+            key = str(target.get("type") or "article").strip().lower()
+            object_id = int(target.get("id") or 0)
+        except (TypeError, ValueError):
+            return []
+        if not key or object_id <= 0:
+            return []
+        limit = max(1, min(int(limit or 50), 100))
+        try:
+            from cenkor_admin.apps.comments.models import Comment
+
+            rows = self.session.execute(
+                select(Comment)
+                .where(
+                    Comment.site_id == self.site_id,
+                    Comment.content_type_key == key,
+                    Comment.object_id == object_id,
+                    Comment.status == "approved",
+                )
+                .order_by(Comment.id.asc())
+                .limit(limit)
+            ).scalars().all()
+        except Exception:  # 老库没有评论表时不影响整页渲染
+            return []
+        return [
+            {
+                "id": row.id,
+                "parent_id": row.parent_id,
+                "author_name": row.author_name,
+                "origin": row.origin,
+                "content": row.content,
+                "created_at": _iso(row.created_at),
+            }
+            for row in rows
+        ]
 
     # ------------------------------------------------------------ 14. form
 
@@ -960,6 +1019,7 @@ class TemplateContext:
             "script": self.script,
             "widget": self.widget,
             "url": self.url,
+            "feature": self.feature,
             "comments": self.comments,
             "form": self.form,
             "media_list": self.media_list,

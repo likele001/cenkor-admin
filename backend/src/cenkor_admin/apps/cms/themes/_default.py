@@ -104,6 +104,7 @@ HEADER_PARTIAL = """<header class="site-header">
       <a href="{{ item.url }}" target="{{ item.target }}">{{ item.label }}</a>
       {% endfor %}
       <a href="{{ url('search') }}">搜索</a>
+      <a href="/account">会员中心</a>
     </nav>
   </div>
 </header>
@@ -158,6 +159,67 @@ UI_MACROS = """{% macro button(label, href, kind='primary') -%}
 {%- endmacro %}
 """
 
+COMMENTS_PARTIAL = """{% if feature('comments') %}
+{% set comment_items = comments(item, 100) %}
+<style>
+.comments { margin-top: 48px; border-top: 1px solid #e8eaed; padding-top: 28px; }
+.comments h2 { font-size: 20px; margin: 0 0 16px; }
+.comment-item { padding: 16px 0; border-bottom: 1px solid #e8eaed; }
+.comment-item:last-child { border-bottom: none; }
+.comment-head { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: #6b7280; }
+.comment-head strong { color: #1a1d23; font-size: 14px; }
+.comment-badge { background: #eff4ff; color: #2563eb; border-radius: 999px; padding: 1px 8px; font-size: 12px; }
+.comment-text { margin-top: 6px; font-size: 15px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
+.comment-reply { margin-top: 8px; }
+.comment-reply summary { cursor: pointer; color: #2563eb; font-size: 13px; }
+.comment-form, .comment-reply form { margin-top: 14px; display: grid; gap: 10px; }
+.comment-form input, .comment-form textarea, .comment-reply input, .comment-reply textarea {
+  width: 100%; box-sizing: border-box; padding: 9px 12px; border: 1px solid #e8eaed;
+  border-radius: 8px; font: inherit; background: #fff; color: #1a1d23; }
+.comment-form textarea, .comment-reply textarea { min-height: 96px; resize: vertical; }
+.comment-form .btn, .comment-reply .btn { justify-self: start; border: none; cursor: pointer; }
+.comment-empty { color: #6b7280; padding: 8px 0 4px; }
+.comment-tip { color: #6b7280; font-size: 12.5px; margin-top: 10px; }
+</style>
+<section class="comments" id="comments">
+  <h2>评论{% if comment_items %}（{{ comment_items|length }}）{% endif %}</h2>
+  <div class="comment-list">
+    {% for c in comment_items %}
+    <div class="comment-item" id="comment-{{ c.id }}">
+      <div class="comment-head">
+        <strong>{{ c.author_name }}</strong>
+        {% if c.origin == 'member' %}<span class="comment-badge">会员</span>{% endif %}
+        {% if c.created_at %}<time datetime="{{ c.created_at }}">{{ c.created_at|date }}</time>{% endif %}
+      </div>
+      <div class="comment-text">{{ c.content }}</div>
+      <details class="comment-reply">
+        <summary>回复</summary>
+        <form method="post" action="/api/v1/public/comments/form">
+          <input type="hidden" name="content_type_key" value="{{ item.type }}">
+          <input type="hidden" name="object_id" value="{{ item.id }}">
+          <input type="hidden" name="parent_id" value="{{ c.id }}">
+          <input name="author_name" maxlength="80" placeholder="昵称（会员可留空）">
+          <textarea name="content" required maxlength="2000" placeholder="回复内容"></textarea>
+          <button class="btn btn-primary" type="submit">提交回复</button>
+        </form>
+      </details>
+    </div>
+    {% else %}
+    <p class="comment-empty">还没有评论，来抢沙发。</p>
+    {% endfor %}
+  </div>
+  <form class="comment-form" method="post" action="/api/v1/public/comments/form">
+    <input type="hidden" name="content_type_key" value="{{ item.type }}">
+    <input type="hidden" name="object_id" value="{{ item.id }}">
+    <input name="author_name" maxlength="80" placeholder="昵称（会员可留空）">
+    <textarea name="content" required maxlength="2000" placeholder="写下你的评论…"></textarea>
+    <button class="btn btn-primary" type="submit">发表评论</button>
+  </form>
+  <p class="comment-tip">评论提交后需管理员审核才会公开显示。</p>
+</section>
+{% endif %}
+"""
+
 DETAIL = """{% extends "layout.html" %}
 {% block content %}
 <article class="post">
@@ -174,6 +236,8 @@ DETAIL = """{% extends "layout.html" %}
   <div class="post-body">{{ item.body_html|safe }}</div>
   {% if item.tags %}<div class="chips">{% for t in item.tags %}<span class="chip">{{ t }}</span>{% endfor %}</div>{% endif %}
 </article>
+
+{% include "partials/comments.html" %}
 
 {% set rel = related(item, 3) %}
 {% if rel %}
@@ -359,6 +423,7 @@ FILES: dict[str, str] = {
     "partials/footer.html": FOOTER_PARTIAL,
     "partials/card.html": CARD_PARTIAL,
     "partials/pagination.html": PAGINATION_PARTIAL,
+    "partials/comments.html": COMMENTS_PARTIAL,
     "macros/ui.html": UI_MACROS,
     "assets/style.css": STYLE_CSS,
     "theme.json": MANIFEST_JSON,

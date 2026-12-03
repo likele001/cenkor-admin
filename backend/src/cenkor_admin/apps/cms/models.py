@@ -428,6 +428,12 @@ class Entry(Base):
 
     author_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
+    # 会员投稿：origin=member 时记录提交人；后台创建为空（origin=admin）。
+    member_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("cms_members.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    origin: Mapped[str] = mapped_column(String(20), default="admin", index=True)
+
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

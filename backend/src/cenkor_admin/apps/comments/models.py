@@ -15,11 +15,20 @@ class Comment(Base):
     __tablename__ = "cms_comments"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    site_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("cms_sites.id", ondelete="RESTRICT"),
+        nullable=False, default=1, index=True,
+    )
     content_type_key: Mapped[str] = mapped_column(String(60), nullable=False, index=True)
     object_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     parent_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("cms_comments.id", ondelete="SET NULL"), nullable=True
     )
+    # 会员评论时记录作者；游客评论为空（origin=guest）。
+    member_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("cms_members.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    origin: Mapped[str] = mapped_column(String(20), default="guest", index=True)
     author_name: Mapped[str] = mapped_column(String(80), nullable=False)
     author_email: Mapped[str | None] = mapped_column(String(120), nullable=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
