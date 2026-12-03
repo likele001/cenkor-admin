@@ -155,6 +155,9 @@ async def upgrade_dry_run(
     notes = (body or {}).get("notes")
     if source not in ("git",):
         raise HTTPException(400, "source 必须是 git")
+    ok, reason = upgrade_service.repo_ready()
+    if not ok:
+        raise HTTPException(400, reason)
     return await upgrade_service.run_upgrade(
         db, user, source=source, payload=payload, dry_run=True, notes=notes,
     )
@@ -176,6 +179,9 @@ async def upgrade_run(
     notes = (body or {}).get("notes")
     if source not in ("git",):
         raise HTTPException(400, "source 必须是 git")
+    ok, reason = upgrade_service.repo_ready()
+    if not ok:
+        raise HTTPException(400, reason)
     # git 模式无需额外校验
     # notes 长度软限制（避免把乱七八糟的大文本写进 announcements）
     if notes and len(notes) > 8000:

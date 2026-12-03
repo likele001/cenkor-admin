@@ -22,12 +22,25 @@ const rollbackConfirmOpen = ref(false)
 const rollbackTarget = ref<any>(null)
 const liveRunId = ref<number | null>(null)
 const liveLog = ref("")
+const copied = ref(false)
 let pollTimer: number | null = null
 
 const CONFIRM = "升级 cenkor-admin"
 const canWrite = computed(() => auth.hasPermission("system:upgrade:write"))
 const isSuper = computed(() => !!auth.user?.is_superuser)
 const running = computed(() => !!liveRunId.value)
+
+async function copyCommands() {
+  const text = (status.value?.commands || []).join("\n")
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    copied.value = true
+    setTimeout(() => { copied.value = false }, 1500)
+  } catch {
+    /* 剪贴板不可用时忽略 */
+  }
+}
 
 async function loadStatus() {
   try {
@@ -226,6 +239,19 @@ onUnmounted(stopPolling)
 
     <div v-if="!isSuper" class="mt-4 p-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 text-sm">
       ⚠ {{ t("upgrade.superOnly", { user: auth.user?.username || "—" }) }}
+    </div>
+
+    <div v-if="status && status.supported === false" class="mt-3 p-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 text-sm break-all">
+      ⚠ {{ status.reason || "当前部署不支持在线升级" }}
+    </div>
+
+    <div v-if="status?.commands?.length" class="mt-3 card">
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="font-semibold text-sm">{{ t("upgrade.dockerTitle") }}</h2>
+        <button class="btn-ghost text-xs" @click="copyCommands">{{ copied ? t("upgrade.copied") : t("upgrade.copy") }}</button>
+      </div>
+      <pre class="bg-black text-green-300 p-3 rounded text-xs whitespace-pre-wrap break-all font-mono">{{ status.commands.join("\n") }}</pre>
+      <p class="text-xs text-ink-500 mt-2">{{ t("upgrade.dockerHint") }}</p>
     </div>
 
     <div v-if="error" class="mt-3 p-3 rounded-lg border border-red-300 bg-red-50 text-red-700 text-sm break-all">{{ error }}</div>

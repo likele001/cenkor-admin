@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -69,12 +70,88 @@ def unregister_log_hook(run_id, hook):
 
 # ── Git 辅助 ────────────────────────────────────────────────────────────────
 
+def repo_ready() -> tuple[bool, str]:
+    """当前部署是否支持 git 在线升级。
+
+    只有「代码目录就是 git 工作副本，且环境里有 git」才可用。
+    Docker 部署把代码打进镜像（容器里没有 .git），因此必然不可用，
+    这里直接给出原因，避免 /status、/resources 抛 500。
+    """
+    if not (ROOT / ".git").exists():
+        return False, (
+            f"当前部署不是 git 工作副本（{ROOT} 下没有 .git），"
+            "无法在线升级；Docker 部署请在宿主机 git pull 后重新构建镜像"
+        )
+    if shutil.which("git") is None:
+        return False, "当前环境未安装 git，无法在线升级"
+    return True, ""
+
+
+def _in_container() -> bool:
+    return Path("/.dockerenv").exists()
+
+
+def _host_repo_path() -> str | None:
+    """推断宿主机上的仓库目录（容器内看不到真实路径时的兜底）。
+
+    优先用 CENKOR_HOST_REPO；否则读 /proc/self/mountinfo：
+    compose 把 ``./docs`` 挂到 ``/app/docs``，挂载源去掉末级就是仓库根目录。
+    """
+    env = os.environ.get("CENKOR_HOST_REPO", "").strip()
+    if env:
+        return env
+    try:
+        for line in Path("/proc/self/mountinfo").read_text().splitlines():
+            parts = line.split()
+            # 格式：id parent major:minor <挂载源> <挂载点> opts ... - fstype <设备>
+            # bind 挂载时第 4 段（挂载源）就是宿主机上的绝对路径
+            if len(parts) < 5 or parts[4] != "/app/docs":
+                continue
+            root = parts[3]
+            if root.startswith("/") and root != "/":
+                return str(Path(root).parent)
+    except Exception:
+        pass
+    return None
+
+
+def deploy_info() -> dict:
+    """部署方式 + 是否支持在线升级 + 不支持时给出的升级命令。"""
+    ok, reason = repo_ready()
+    if ok:
+        return {"mode": "git", "supported": True, "reason": "", "commands": []}
+
+    if _in_container():
+        repo = _host_repo_path()
+        compose = os.environ.get("CENKOR_COMPOSE_FILE", "").strip() or "docker-compose.yml"
+        return {
+            "mode": "docker",
+            "supported": False,
+            "reason": "Docker 部署的代码在镜像里，容器内无法自行升级；请在宿主机执行下面的命令重新构建",
+            "commands": [
+                f"cd {repo}" if repo else "cd /path/to/cenkor-admin",
+                "git pull",
+                f"docker compose -f {compose} up -d --build",
+            ],
+        }
+
+    return {
+        "mode": "unknown",
+        "supported": False,
+        "reason": reason,
+        "commands": [],
+    }
+
+
 async def _git(*args: str) -> tuple[int, str, str]:
     """执行 git 命令，返回 (returncode, stdout, stderr)。"""
-    proc = await asyncio.create_subprocess_exec(
-        "git", *args, cwd=str(ROOT),
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-    )
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "git", *args, cwd=str(ROOT),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+    except FileNotFoundError:
+        return 127, "", "git 命令不可用（未安装或代码目录不存在）"
     out, err = await proc.communicate()
     return proc.returncode, out.decode("utf-8", errors="replace").strip(), err.decode("utf-8", errors="replace").strip()
 
@@ -239,8 +316,14 @@ async def _alembic_upgrade(run, db) -> tuple[bool, str]:
 
 async def current_status(db: AsyncSession) -> dict:
     """当前版本 / 是否有 running 升级。"""
-    cur_version = await _git_current_version()
-    cur_sha = await _git_current_sha()
+    info = deploy_info()
+    supported = bool(info["supported"])
+    if supported:
+        cur_version = await _git_current_version()
+        cur_sha = await _git_current_sha()
+    else:
+        cur_version = None
+        cur_sha = None
 
     # 找 running 的 run
     stmt = select(UpgradeRun).where(UpgradeRun.status == "running").order_by(UpgradeRun.id.desc()).limit(1)
@@ -248,6 +331,10 @@ async def current_status(db: AsyncSession) -> dict:
     running = result.scalar_one_or_none()
 
     return {
+        "supported": supported,
+        "deploy_mode": info["mode"],
+        "reason": info["reason"],
+        "commands": info["commands"],
         "current_version": cur_version,
         "current_sha": cur_sha,
         "backend_port": BACKEND_PORT,
@@ -258,9 +345,25 @@ async def current_status(db: AsyncSession) -> dict:
 
 async def list_resources(force_refresh: bool = False) -> dict:
     """检查远程有没有新版本。返回提交列表。"""
+    info = deploy_info()
+    if not info["supported"]:
+        return {
+            "supported": False,
+            "deploy_mode": info["mode"],
+            "has_update": False,
+            "current_version": None,
+            "commits": [],
+            "commits_count": 0,
+            "commands": info["commands"],
+            "error": info["reason"],
+            "note": info["reason"],
+        }
+
     fetched_ok, msg = await _git_fetch_origin()
     if not fetched_ok:
         return {
+            "supported": True,
+            "deploy_mode": "git",
             "has_update": False,
             "current_version": await _git_current_version(),
             "commits": [],
@@ -272,6 +375,8 @@ async def list_resources(force_refresh: bool = False) -> dict:
     cur_sha = await _git_current_sha()
 
     return {
+        "supported": True,
+        "deploy_mode": "git",
         "has_update": len(commits) > 0,
         "current_version": await _git_current_version(),
         "current_sha": cur_sha,
