@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  # 让 release.yml 在发版前复用这一整套门禁（called workflow）。
+  # 打 tag 时 release.yml 会 call 本文件，跑完 Lint / 迁移图 / 漂移 / 测试 /
+  # 前端构建，全绿才继续打包与推镜像 —— 见 release.yml 的 gate job。
+  workflow_call:
 
 # 最小权限（CodeQL actions/missing-workflow-permissions）：所有 job 只需
 # checkout 读源码，显式收窄 GITHUB_TOKEN，避免默认宽权限被供应链滥用。
@@ -205,7 +209,10 @@ jobs:
     name: Integration
     runs-on: ubuntu-latest
     needs: [backend, frontend, frontend-lock]
-    if: github.ref == 'refs/heads/main'
+    # 原先只认 refs/heads/main。release.yml 把本文件当 called workflow 调时，
+    # ref 是 refs/tags/v*，这个 job 会 skipped —— 发版那次反而少了这道确认。
+    # 虽然 skipped 不会让 gate 失败，但「发版时不验」说不过去，所以显式放开 tag。
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     steps:
       - uses: actions/checkout@v4
       - name: 部署成功

@@ -1,6 +1,8 @@
 name: Release
 
 # 打 tag（v*）即触发自动发版：
+#   0) gate —— 复用 CI 的全部门禁（Lint / 类型 / 迁移图 / 迁移 / 漂移 / 测试 / 前端双包）
+#      任何一项不过就地中止，一个镜像都不推、一个 Release 都不建
 #   1) 校验 tag 与 VERSION 文件一致（单一来源纪律）
 #   2) 打包核心包 → 上传到 GitHub Release
 #   3) 多架构镜像（amd64/arm64）推送到 ghcr.io
@@ -20,10 +22,30 @@ env:
   IMAGE_PREFIX: cenkor-admin   # 镜像名统一前缀
 
 jobs:
+  # ---------- -1. 门禁：先复用 CI 的全部检查 ----------
+  #
+  # 为什么必须有这一道：
+  # release.yml 原先只看 tag ↔ VERSION ↔ release.json 三个版本声明一致，
+  # 不看代码质量。v0.7.0 首次打 tag 就踩到了 —— ruff 报了 15 个可自动修复的
+  # 格式问题，CI（push 到 main 时跑）红了，但 Release workflow 不跑 lint，
+  # 照样在打包、推镜像、建 Release。当时是人工发现后取消、重打 tag 才拦住。
+  #
+  # 复用 called workflow 而不是在这里抄一遍检查项：
+  # 抄一份就有两份真相，CI 那边加了新门禁（比如又发现一类漂移）发版这边不会跟。
+  # 用 `uses:` 调 ci.yml，检查项永远只有一处定义。
+  gate:
+    name: Gate (reuse CI)
+    uses: ./.github/workflows/ci.yml
+    # 发版门禁必须全绿，不留 continue-on-error 的余地。
+    # ci.yml 里的 Type check（mypy）是 `|| true` 软检查，那条不阻塞，属既有约定。
+    permissions:
+      contents: read
+
   # ---------- 0. 版本一致性校验 + 输出 ----------
   meta:
     name: Preflight
     runs-on: ubuntu-latest
+    needs: [gate]
     outputs:
       version: ${{ steps.check.outputs.version }}
     steps:
@@ -116,7 +138,10 @@ jobs:
   github-release:
     name: GitHub Release
     runs-on: ubuntu-latest
-    needs: [meta, core-package, docker]
+    # 显式再列一次 gate：core-package / docker 都依赖 meta、meta 依赖 gate，
+    # 依赖链已经覆盖，但 Release 是「对外可见」的那一步，这里写死更直观 ——
+    # 以后有人给 meta 加 `if: always()` 之类也不至于把闸门绕过去。
+    needs: [gate, meta, core-package, docker]
     steps:
       - uses: actions/checkout@v4
 
