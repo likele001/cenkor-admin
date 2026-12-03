@@ -89,7 +89,66 @@ gate ──> meta ──> core-package ──┐
 **gate 失败时**：`meta` 不启动 → 打包不启动 → 镜像不启动 → Release 不建。
 一个字节都不会发出去。
 
-### 3.3 gate 具体跑哪些检查
+### 3.3 实测验证：这道闸真的拦得住
+
+配置写完不能只看 YAML 对不对，得让它真拦一次。下面是 2026-12-03 做的实测。
+
+**做法**：在临时分支上往 `backend/src/cenkor_admin/__init__.py` 故意注入
+3 个 ruff 错误（重复导入 `os`/`sys`、未使用变量），打一个测试 tag
+`v0.0.0-gateverify` 推上去，看 Release workflow 怎么反应。测完把分支和
+tag 都删掉，未合并进 main。
+
+**结果**（run `47050786199`）：
+
+```
+Gate (reuse CI) / Backend (PostgreSQL)        → failure
+Gate (reuse CI) / Frontend (lock 一致性)       → success
+Gate (reuse CI) / Frontend (Vue) (portal-web)  → success
+Gate (reuse CI) / Frontend (Vue) (admin-web)   → success
+Gate (reuse CI) / Integration                  → skipped
+Core Package                                   → skipped
+Preflight                                      → skipped
+Docker Images (multi-arch)                     → skipped
+GitHub Release                                 → skipped
+```
+
+Backend job 内部的步骤状态，正是期望的样子：
+
+```
+6. 依赖一致性检查                success
+7. Lint                         failure   ← 拦在这里
+8. Type check                   skipped
+9. 迁移图自检                    skipped
+10. Init DB & Run migrations    skipped
+11. ORM ↔ 迁移 漂移检查          skipped
+12. Run tests                   skipped
+```
+
+**结论**：Lint 一红，该 job 后续 6 步立即 skipped；依赖 gate 的 4 个下游
+job（Preflight / Core Package / Docker / GitHub Release）全部 skipped ——
+没有构建核心包、没有推多架构镜像、没有创建 Release。
+
+对比 v0.7.0 那次：同样是 lint 错误，但 Release workflow 从头跑到尾，
+把镜像推上了 ghcr.io、把 Release 建了出来，靠人工发现才取消。
+
+三点补充说明：
+
+- **Integration 的 skipped 是正常的**。给它放开了 tag 判定（见 3.5），
+  但它 `needs: [backend, frontend, frontend-lock]`，backend 失败它就不启动。
+  想确认 `if` 在 tag 下确实生效，得等一次 gate 全绿的 tag 运行。
+- **gate 内部是并行跑的**（backend / 两个前端 / lock 各自独立），
+  所以 lint 失败不会阻止前端那三个 job 跑完 —— 它们本来就互不依赖，
+  并行反而更快暴露全部问题。
+- **测试 tag 的名字不要用 `v<数字>` 形式**。这里用 `v0.0.0-gateverify`
+  是因为 `v*` 才会触发 release.yml；但它同时也会触发「push tag」类检查。
+  测完务必删掉远端 tag，否则仓库里会留一个指向废弃提交的版本号。删除命令：
+
+  ```bash
+  git push origin --delete v0.0.0-gateverify
+  git tag -d v0.0.0-gateverify
+  ```
+
+### 3.4 gate 具体跑哪些检查
 
 完全等于 `ci.yml`，即：
 
@@ -105,7 +164,7 @@ gate ──> meta ──> core-package ──┐
 | 前端 type check + build | admin-web / portal-web 各一份 |
 | 前端 lock 一致性 | 某个 workspace 改依赖把别的 workspace 的 lock 记录删掉 |
 
-### 3.4 顺手修的：`integration` job 在发版时被跳过
+### 3.5 顺手修的：`integration` job 在发版时被跳过
 
 `ci.yml` 的 `integration` job 原本是 `if: github.ref == 'refs/heads/main'`。
 被 release.yml 当 called workflow 调时，ref 是 `refs/tags/v0.7.0`，
@@ -191,7 +250,7 @@ bash scripts/preflight-release.sh --tag v0.7.1 # 顺便校验 tag 与 VERSION �
 7. 前端构建（admin-web / portal-web）
 8. 前端 lock 一致性
 
-### 5.1 本机验时两处会「误报」，是正常的
+### 5.1 本机验时两处会「误报」（第三处是已修的 bug）
 
 **① 漂移检查报一堆 MISSING_TABLE**
 
@@ -212,6 +271,34 @@ CI 里没有闭源代码，两边天然同视图，**那一步的 CI 结果才�
 本机的 `typescript@5.4.2` 与 `@vue/language-core@3.3.14` 不兼容，是**既有工具链问题**，
 CI 里正常。脚本会单独提示，可以用 `cd frontend/admin-web && npx vite build`
 绕过类型检查验证构建本身。
+
+脚本对此的策略是「`vite build` 硬门禁 + `vue-tsc` 软检查」：vite build
+不过就判失败（它才真正抓语法/导入/引用错误）；vue-tsc 只有在报出**上面这两种
+已知模式**时才降级为警告，其它类型错误仍然判失败，不让它变成万能豁免。
+
+**③ 脚本自身的一个 bug（已修，记录在此备查）**
+
+预检脚本第一版里用 `echo "$X" | grep -q PATTERN` 判断输出中是否含某段文字。
+这在开了 `set -o pipefail` 的脚本里**会反转判定**：
+
+- `grep -q` 匹配到就立即退出并关闭读端
+- 上游 `echo` 若还没写完（输出超过 Linux 管道缓冲 64KB），收到 `SIGPIPE`(141)
+- `pipefail` 把整条管道判为非 0 → 「匹配到了」反而进失败分支
+
+实测阈值（bgserver 上跑的对照实验）：
+
+| 输出大小 | `grep -q` 退出码 | 判定 |
+|---|---|---|
+| 460 B | 0 | 正确 |
+| 9.7 KB | 0 | 正确 |
+| 97 KB | 141 | **反转** |
+| 980 KB | 141 | **反转** |
+
+阴险之处：ruff **全绿**时输出只有一行，旧写法碰巧正确；一旦 ruff 真报了几十条
+错误（输出变长），反而判成通过 —— **恰好在真有问题时失灵**。而且交互式 shell
+通常没开 `pipefail`，手工敲同样的命令永远复现不出来。
+
+现在全部改成 `case "$X" in *PATTERN*)` 直接匹配变量，不经过管道。
 
 ### 5.2 本机怎么验「公开视图」（可选）
 
@@ -256,3 +343,16 @@ done
 | `docs/upgrade.md` | 发版与升级流程（维护者视角） |
 | `docs/packaging.md` | 打包产物与交付自检 |
 | `docs/migrations.md` | 迁移规则（漂移检查相关的背景） |
+
+---
+
+## 八、验证记录
+
+| 日期 | 内容 | 结果 |
+|------|------|------|
+| 2026-12-03 | 本机预检 `--quick` 全项 | 版本一致 / ruff 绿 / 迁移图 70 文件单 head / 空库 130 表 / 测试 178 passed / lock 一致 |
+| 2026-12-03 | 本机预检完整（含前端） | admin-web `vite build` 19.43s 通过；vue-tsc 报既有环境错误已降级 |
+| 2026-12-03 | `case` 判定双向测试（10 项） | 该通过的通过、该失败的失败 |
+| 2026-12-03 | `grep -q` + `pipefail` 阈值实验 | 9.7 KB 正常 / 97 KB 反转，证实 bug 成立 |
+| 2026-12-03 | **真拦实测**：注入 3 个 ruff 错误打 tag `v0.0.0-gateverify` | gate 第 7 步 Lint failure → 后续 12 步 skipped → 4 个下游 job skipped，未推镜像、未建 Release |
+| 2026-12-03 | 清理测试现场 | 远端/本地 tag 与分支均已删除，main 无残留 |
