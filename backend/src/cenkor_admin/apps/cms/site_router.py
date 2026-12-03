@@ -504,13 +504,15 @@ __all__ = ["router"]
 
 # ---------------------------------------------------------------- 站点自动化开关
 class SiteFeaturesIn(BaseModel):
-    """只允许改这五个键，未知键在 service 层拒绝。"""
+    """只允许改 FEATURES 里登记过的键，未知键在 service 层拒绝。"""
 
     auto_publish: bool | None = None
     auto_image: bool | None = None
     auto_seo: bool | None = None
     auto_push: bool | None = None
     auto_translate: bool | None = None
+    member_post: bool | None = None
+    comments: bool | None = None
 
 
 # ---------------------------------------------------------------- 域名绑定

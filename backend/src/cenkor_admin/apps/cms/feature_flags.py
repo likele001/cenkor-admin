@@ -4,7 +4,9 @@
 不是内容数据，单独开一张 KV 表既没有查询价值，又要多一条迁移。
 （`cms_site_config` 是全站共享的 KV，没有 site_id，放不了站点级配置。）
 
-默认值全部为 True：保持补齐前的行为，站点不需要任何操作就是「和以前一样」。
+自动化类开关默认 True：保持补齐前的行为，站点不需要任何操作就是「和以前一样」。
+面向访客的内容功能（前台评论、会员投稿）默认 False：新功能必须由站长显式打开，
+避免升级后站点突然多出评论框或投稿入口。
 """
 
 from __future__ import annotations
@@ -23,6 +25,8 @@ FEATURES: dict[str, dict[str, Any]] = {
     "auto_seo": {"default": True, "label": "自动生成 TDK"},
     "auto_push": {"default": True, "label": "发布后自动推送渠道"},
     "auto_translate": {"default": True, "label": "自动翻译"},
+    "member_post": {"default": False, "label": "会员投稿"},
+    "comments": {"default": False, "label": "前台评论"},
 }
 
 

@@ -898,6 +898,7 @@ async def list_entries(
     # 三态筛选：ai=只看 AI 产出；human=只看人工；具体值（draft/rewrite/translate）
     # =精确匹配某类 AI 来源。不传 = 全部。
     ai_origin: str | None = Query(None),
+    origin: str | None = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
 ):
@@ -927,6 +928,9 @@ async def list_entries(
         conds.append(models.Entry.ai_origin.is_(None))
     elif ai_origin:
         conds.append(models.Entry.ai_origin == ai_origin)
+    if origin:
+        # 来源筛选：member=会员投稿，admin/空=后台录入
+        conds.append(models.Entry.origin == origin)
     stmt = select(models.Entry).where(*conds).order_by(models.Entry.sort, models.Entry.id.desc())
     data = await paginate(db, stmt, page=page, page_size=page_size)
     return {
@@ -2000,6 +2004,8 @@ def _entry_to_dict(e: models.Entry) -> dict:
         "seo": e.seo or {},
         "ai_origin": getattr(e, "ai_origin", None),
         "ai_generation_id": getattr(e, "ai_generation_id", None),
+        "origin": getattr(e, "origin", None),
+        "member_id": getattr(e, "member_id", None),
         "created_at": e.created_at.isoformat() if e.created_at else None,
         "updated_at": e.updated_at.isoformat() if e.updated_at else None,
     }
