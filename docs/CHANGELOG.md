@@ -13,6 +13,41 @@
 > - 要点二
 > ```
 
+## 2026-12-03　商店前台退出核心包 + 发版门禁（⭐）
+
+> **本次交付物变小了**：核心平台从此是 **backend + admin-web**，
+> 商店前台 portal-web 不再随仓库与核心包分发。已部署实例不受影响 ——
+> 升级只是不再覆盖 `frontend/portal-web/`，该目录原样保留。
+
+**【交付边界】**
+
+- 商店前台 portal-web 退出开源仓库与核心交付包。此前 `.gitignore` 里写着
+  「不进开源仓库」，但 git 仍在跟踪那 53 个文件，注释与事实不符；本次真正移除
+- 开源版浏览 / 下载 / 授权直接连官方商店，新增配置项 `MARKET_HUB_URL`
+  （回退 `PORTAL_PUBLIC_URL`，两者都空时应用市场返回 503）
+- 构建脚本改为「存在才构建」：`build-frontends.sh` / `install-native.sh`
+  在目录不存在时自动跳过并提示，开源 checkout 不会因此报错
+- 4 个 docker-compose 的 portal-web 服务加 `profiles: ["portal"]`，
+  默认不启动；私有部署需要时 `docker compose --profile portal up -d`
+- CI 前端矩阵从 `[admin-web, portal-web]` 收敛为 `[admin-web]`
+
+**【发版门禁】**
+
+- Release workflow 新增 gate job，直接复用整套 CI（`uses: ./.github/workflows/ci.yml`），
+  不再只看 tag ↔ VERSION ↔ release.json 三个版本声明一致
+- 打 tag 后先跑 lint / 迁移图 / 空库迁移 / ORM 漂移 / 后端测试 / 前端构建，
+  任何一项不过就地中止：不打包、不推镜像、不建 Release
+- 起因是 v0.7.0 首推 tag 时 ruff 报了 15 个格式问题，CI 红了但发版流程照跑，
+  靠人工发现才取消重打
+- 新增 `scripts/preflight-release.sh`，同样 8 项在本地提前跑，省一轮 CI；
+  说明见 `docs/release-gate.md`
+
+**【顺带修复】**
+
+- `system_webhook_deliveries` 补上漏掉的迁移（`4ccc945` 加了模型没加迁移，
+  老库升级后重试循环每隔几十秒报 `relation does not exist`）
+- 升级页识别 Docker 部署：容器内没有 `.git` 时给出宿主机重建命令
+
 ## 2026-12-03　站点会员中心 + 会员投稿与前台评论（⭐）
 
 > **升级后需手动开启**：会员投稿与前台评论属面向访客的新功能，默认关闭。

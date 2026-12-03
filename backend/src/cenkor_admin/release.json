@@ -1,5 +1,5 @@
 {
-  "version": "0.7.0",
+  "version": "0.7.1",
   "channel": "stable",
   "released_at": "2026-12-03",
   "notes_url": "https://github.com/likele001/cenkor-admin/releases",
@@ -8,5 +8,5 @@
   "core_pkg_url": "https://github.com/likele001/cenkor-admin/releases/latest",
   "upgrade_docs": "https://github.com/likele001/cenkor-admin/blob/main/docs/upgrade.md",
   "required_platform": ">=0.1.0",
-  "notes": "站点会员中心：7 张带 site_id 的会员表，前台注册/登录/账号页开箱可用，会员令牌与后台令牌完全隔离（独立 iss / cookie / 签名后缀），改密即失效。会员投稿与前台评论接入四套主题，稿件走既有审核流；两项面向访客的功能默认关闭，需站长在站点开关里显式打开。后台新增会员管理页：多维筛选分页、改状态/等级、手工积分（记流水）、站内信、批量与 CSV 导出。安全修复：会员登录原先不在限流覆盖范围内（可无限撞库），现按多前缀判断，登录 10 次/分钟、注册与改密各 5 次/分钟。迁移链：公开链新增两条会员迁移，闭源链补一次纯拓扑合流，空库全量迁移实测 129 张表、单 head 收敛。"
+  "notes": "商店前台 portal-web 退出开源仓库与核心交付包：源码不再随仓库分发，\ndist 不再进核心包；开源版浏览/下载/授权直接连官方商店（新增 MARKET_HUB_URL）。\n配套降级：构建脚本改为「存在才构建」，4 个 docker-compose 的 portal 服务\n加 profile 默认不启，CI 前端矩阵只剩 admin-web。核心平台从此是\nbackend + admin-web，交付物更小、边界更清。\n另：新增发版门禁（Release workflow 复用整套 CI），打 tag 前先过 lint /\n迁移 / 漂移 / 测试 / 前端构建，不过不打包不推镜像。"
 }
