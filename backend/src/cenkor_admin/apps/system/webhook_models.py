@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, Integer, String, Text, func
+from sqlalchemy import DateTime, Index, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from cenkor_admin.core.compat import json_column
@@ -19,6 +19,11 @@ class WebhookDelivery(Base):
     """一次投递尝试的完整记录（M3·P2 3.1 加固）。"""
 
     __tablename__ = "system_webhook_deliveries"
+    __table_args__ = (
+        # 重试循环按 status + next_retry_at 捞待投递记录
+        Index("ix_system_webhook_deliveries_retry", "status", "next_retry_at"),
+        Index("ix_system_webhook_deliveries_webhook_id", "webhook_id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     # 事件唯一 ID：重试不变，下游用它幂等去重
