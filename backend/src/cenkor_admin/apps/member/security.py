@@ -92,9 +92,9 @@ def clear_member_cookie(response: Response) -> None:
 
 
 __all__ = [
-    "JWTError",
     "MEMBER_COOKIE",
     "MEMBER_JWT_ISSUER",
+    "JWTError",
     "clear_member_cookie",
     "create_member_token",
     "decode_member_token",

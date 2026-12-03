@@ -191,8 +191,8 @@ if monitor_router is not None:
 # 站点会员中心：公开 API（Cookie 身份）+ 后台管理 API
 from cenkor_admin.apps.member.admin_router import router as member_admin_router
 from cenkor_admin.apps.member.page_actions import router as member_page_actions_router
-from cenkor_admin.apps.member.public_router import router as member_public_router
 from cenkor_admin.apps.member.posts_router import router as member_posts_router
+from cenkor_admin.apps.member.public_router import router as member_public_router
 
 api_v1_router.include_router(member_public_router, prefix="/member", tags=["member"])
 api_v1_router.include_router(member_posts_router, prefix="/member", tags=["member-posts"])

@@ -8,8 +8,8 @@ Create Date: 2026-12-02 12:00:00
 from __future__ import annotations
 
 import sqlalchemy as sa
-from alembic import op
 
+from alembic import op
 from cenkor_admin.core.compat import alembic_json
 
 revision = "20261202_1200_cms_member"
