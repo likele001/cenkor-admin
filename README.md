@@ -148,11 +148,8 @@ bash scripts/build-frontends.sh    # 构建前端 dist（宝塔直接 serve，�
 # 后端改动后：在宝塔面板 → 网站 → Python 项目 → cenkor → 重启
 ```
 
-> 🔴 **依赖安装必须在仓库根执行 `npm ci`。** 根 `package.json` 声明了
-> `workspaces: ["frontend/*"]`，所有前端依赖统一提升到根 `node_modules`，
-> 子目录里没有、也不应该有各自的 lockfile。在 `frontend/*/` 里跑 `npm install`
-> 会另建一套 node_modules 与根的那套冲突，症状是「装过了却报模块找不到」。
-> 细节见 [`docs/dev_guide.md`](docs/dev_guide.md) 的「前端依赖安装与构建故障排查」。
+> 🔴 **依赖安装必须在仓库根执行 `npm ci`，不要进 `frontend/*/` 里装。**
+> 原因与故障排查见文档中心「[二次开发指南 → 前端依赖安装与构建故障排查](https://admin.cenkor.cn/landing/docs/dev_guide)」。
 
 **可选部署模式**（交付给别人 / 换环境，本机未采用）：
 
