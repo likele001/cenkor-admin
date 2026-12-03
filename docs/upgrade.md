@@ -74,12 +74,18 @@ bash scripts/restart-backend-host.sh
 ## 四、维护者发版流程
 
 ```bash
-# 1. 抬版本号 + 更新中心声明文件 release.json（version / released_at / notes）
+# 0. 抬版本号 + 更新中心声明文件 release.json（version / released_at / notes）
 bash scripts/release.sh 0.2.0 --notes "修复 xxx；新增 yyy"
 #    也可自动递增：bash scripts/release.sh patch | minor | major
 
-# 2. 提交并打 tag —— 推送 tag 即触发 CI 自动发版（见下）
-git add -A && git commit -m "release: v0.2.0" && git tag v0.2.0 && git push --follow-tags
+# 1. 本地预检 —— 打 tag 前必跑（8 项，与 CI 门禁逐条对应）
+bash scripts/preflight-release.sh
+#    只改了后端、想快点：  bash scripts/preflight-release.sh --quick
+#    红了的修复办法见 docs/release-gate.md §四
+
+# 2. 提交并打 tag —— 推送 tag 即触发自动发版（见下）
+git add -A && git commit -m "release: v0.2.0"
+git tag v0.2.0 && git push --follow-tags
 
 # 3. 打核心包（供裸机用户 --url/--tar 升级）
 bash scripts/package-core.sh            # → release/cenkor-admin-core-0.2.0-*.tar.gz
@@ -96,25 +102,40 @@ REGISTRY=ghcr.io/likele001 bash docker/fullstack/build-multiarch.sh --push
 
 ### 自动发版（推荐）
 
-仓库已配置 `.github/workflows/release.yml`：**只要 push 以 `v` 开头的 tag（如 `v0.2.0`），CI 会自动完成上面的 3~5 步**：
+仓库已配置 `.github/workflows/release.yml`：**只要 push 以 `v` 开头的 tag（如 `v0.2.0`），CI 会按下面的顺序自动完成**：
 
-1. 校验 tag 与 `VERSION` 文件一致（不一致直接失败，防止误发）；
-2. 跑 `package-core.sh` 打核心包并上传为 GitHub Release 附件；
-3. `build-multiarch.sh --push` 构建 amd64/arm64 多架构镜像推送到 `ghcr.io/<你的用户名>`；
-4. 自动创建带说明的 GitHub Release。
+| 阶段 | 做什么 | 不过会怎样 |
+|------|--------|-----------|
+| **0. Gate** | **复用整个 `ci.yml`**：依赖一致性 / Lint / 类型 / 迁移图 / 迁移 / ORM 漂移 / 后端测试 / 前端双包构建 / lock 一致性 | **就地中止**，不打包、不推镜像、不建 Release |
+| 1. Preflight | 校验 tag ↔ `VERSION` ↔ `release.json` 三者一致，notes 非空 | 中止 |
+| 2. Core Package | `package-core.sh` 打核心包，上传为 Release 附件 | 中止 |
+| 3. Docker | `build-multiarch.sh --push` 构建 amd64/arm64，推到 `ghcr.io/<你的用户名>` | 中止 |
+| 4. GitHub Release | 用 `release.json` 的 notes 建 Release | — |
 
-所以日常发版只需两条命令：
+所以日常发版只需三条命令：
 
 ```bash
 bash scripts/release.sh 0.2.0 --notes "修复 xxx；新增 yyy"
+bash scripts/preflight-release.sh          # 本地先过一遍，省一轮 CI
 git push && git push --tags
 ```
+
+> **Gate 为什么要单列**：以前 release.yml 只看版本号对不对，不看代码质量。
+> v0.7.0 首次打 tag 时 CI 的 ruff 检查已红，release 却照常打包推镜像 ——
+> 靠人工发现后取消才拦住。详见 [**release-gate.md**](release-gate.md)。
+>
+> **被 Gate 拦住后**：修完代码**必须重打 tag**（gate 验的是 tag 指向的提交），
+> 且要在 Release 建出来之前做。一旦已发布，改 tag 会导致版本与 tag 内容不一致，
+> 此时应发新补丁版本。详见 [release-gate.md §4.3](release-gate.md)。
 
 > 前置条件：仓库 Settings → Actions → General 里 Workflow permissions 选 **Read and write permissions**（GITHUB_TOKEN 需 `packages:write` / `contents:write` 推 ghcr 和建 Release，本文件顶部已声明）。首次推送的 ghcr 包默认私有，需在包设置里改为 Public，外部用户才能免登录 `docker pull`。
 
 ### 手动发版（不想用 / 暂不能用 CI 的备选）
 
-GitHub 对 Actions 账号有付款验证要求（公开仓库本身免费，但需绑卡验证身份，可把消费上限设为 $0）。若账号被账单锁定或不想碰信用卡，可全程手动，效果与 CI 完全一致：
+GitHub 对 Actions 账号有付款验证要求（公开仓库本身免费，但需绑卡验证身份，可把消费上限设为 $0）。若账号被账单锁定或不想碰信用卡，可全程手动，效果与 CI 完全一致。
+
+> ⚠️ **手动流程里没有 CI 帮你挡，`preflight-release.sh` 就是你唯一的闸。**
+> 先跑它，全绿再打包推镜像，不要跳。
 
 ```bash
 # 1. 抬版本（同自动流程）

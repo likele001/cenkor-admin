@@ -156,10 +156,11 @@ if [ "$NEW" = "$CUR" ] && [ "${JSON_VER:-}" = "$NEW" ] && [ -z "$NOTES" ]; then
 fi
 
 info "下一步（按需执行）："
-echo "  1) 先自检：        bash scripts/release.sh check"
-echo "  2) 提交并打 tag：  git add -A && git commit -m 'release: v${NEW}' && git tag v${NEW} && git push --follow-tags"
-echo "  3) 打核心包：      bash scripts/package-core.sh          # → release/cenkor-admin-core-${NEW}-*.tar.gz"
-echo "  4) 推送 tag 自动发版：git push && git push --tags   # CI 自动打核心包 + 多架构镜像推 ghcr + 建 Release"
-echo "  5) 中心端发布：    把新的 release.json 部署到官方云（hub），spoke 即可检测到 v${NEW}"
+echo "  1) 声明自检：      bash scripts/release.sh check"
+echo "  2) 本地预检：      bash scripts/preflight-release.sh      # 8 项，与 CI 门禁对应"
+echo "  3) 提交并打 tag：  git add -A && git commit -m 'release: v${NEW}' && git tag v${NEW} && git push --follow-tags"
+echo "  4) 打核心包：      bash scripts/package-core.sh          # → release/cenkor-admin-core-${NEW}-*.tar.gz"
+echo "  5) 推 tag 自动发版：git push && git push --tags   # gate 先跑整个 CI，全绿才打包推镜像建 Release"
+echo "  6) 中心端发布：    把新的 release.json 部署到官方云（hub），spoke 即可检测到 v${NEW}"
 echo ""
 echo -e "${GREEN}✓ 本地版本已就绪：${NEW}${NC}（记得同步更新「系统更新日志」公告）"

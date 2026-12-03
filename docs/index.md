@@ -20,6 +20,7 @@ Cenkor Admin 文档目录。按用途选择。
 | [**roadmap.md**](roadmap.md) | 路线图与规划（V2 改造 / 平台重构 / 平台升级 三合一） |
 | [**upgrade.md**](upgrade.md) | 版本升级（用户升级 / 维护者发版 / 回滚） |
 | [**packaging.md**](packaging.md) | 打包交付（产物清单 / 命令 / 接收方部署） |
+| [**release-gate.md**](release-gate.md) | **发版门禁** —— 打 tag 后先跑整个 CI，全过才打包推镜像；被拦住怎么修 · 本机预检 |
 | [**domain_setup.md**](domain_setup.md) | 域名绑定 + SSL |
 | [**multi_site_domains.md**](multi_site_domains.md) | **多站点域名与 Nginx 配置（教程）** —— 前台/后台域名 · 三种 conf 组织方式 · SSL · 状态七态 · 排障 · 上线清单 |
 | [**release/**](release/) | 发布记录与产物说明 |
@@ -70,7 +71,7 @@ Cenkor Admin 文档目录。按用途选择。
 5. 新开发者 → `dev_guide.md` + `apps/development_guide.md`
 6. **动数据库 / 加迁移** → `migrations.md`（先读，再动手）
 7. 打包给别人 → `packaging.md`
-8. 发版 / 升级 → `upgrade.md`
+8. 发版 / 升级 → `upgrade.md`（**打 tag 前先看 `release-gate.md`**：门禁拦什么、被拦了怎么修）
 9. 接官网 → `addons/website_cms.md`
 10. **要上手用某个应用（发起 / 审批单据）** → `05-用户手册/` 里挑对应那份
 
@@ -96,6 +97,7 @@ Cenkor Admin 文档目录。按用途选择。
 | `scripts/package-core.sh` | 打核心平台包 | [packaging.md](packaging.md) |
 | `scripts/package-app.sh` | 打单个应用包 | [apps/development_guide.md](apps/development_guide.md) |
 | `scripts/gen-secrets.sh` | 生成 `.env.prod` | [packaging.md](packaging.md) |
+| `scripts/preflight-release.sh` | **发版前本地预检**（8 项，与 CI 门禁对应） | [release-gate.md](release-gate.md) |
 | `scripts/release.sh` | 维护者发版 | [upgrade.md](upgrade.md) |
 | `scripts/upgrade.sh` | 升级 | [upgrade.md](upgrade.md) |
 | `scripts/deploy.sh` | Docker 部署（`--mode docker\|baota\|baota-static`） | [fullstack_deploy.md](fullstack_deploy.md) |
