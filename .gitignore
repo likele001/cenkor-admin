@@ -211,3 +211,7 @@ frontend/landing/*
 # 代码直接写在内置目录下（非 src/apps）；迁移已统一放 versions/closed/。
 backend/src/cenkor_admin/apps/monitor/
 backend/src/cenkor_admin/static/apps/monitor/
+
+# 商店前台（portal-web）：私有资产，自 v0.5.18 起不再进开源仓库。
+# 本地已 clone 的文件保留，私有部署照常构建；开源 checkout 里不存在。
+frontend/portal-web/

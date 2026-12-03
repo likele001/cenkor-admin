@@ -102,7 +102,7 @@ ARTIFACT_TAR="$STAGE/.payload-artifacts.tar"
   paths=()
   # frontend/landing 是 nginx 线上目录：产物不入 git，必须从磁盘带进包，
   # 否则安装后官网引用不到 assets（6 个手写静态页由上面跟踪清单一并带上）
-  for p in frontend/admin-web/dist frontend/portal-web/dist frontend/landing-web/dist frontend/landing; do
+  for p in frontend/admin-web/dist frontend/landing-web/dist frontend/landing; do
     [ -d "$p" ] && paths+=("$p")
   done
   # static/apps 里混着开源内置应用与商业闭源应用（collect / erp / crm / mes / workflow
@@ -168,7 +168,7 @@ cat > "$DEST/PACKAGE.md" <<EOF
 # Cenkor Admin Core ${VERSION}
 
 打包时间：$(date -Iseconds)  
-类型：**核心平台**（admin-web + portal-web + backend），不含官网 addon。
+类型：**核心平台**（admin-web + backend），不含官网 addon 与商店前台 portal-web。
 
 ## 目录
 
@@ -176,7 +176,6 @@ cat > "$DEST/PACKAGE.md" <<EOF
 |------|------|
 | \`backend/\` | FastAPI 后端 |
 | \`frontend/admin-web/dist\` | 管理后台静态产物 |
-| \`frontend/portal-web/dist\` | 用户中心静态产物 |
 | \`deploy/baota/\` | 宝塔伪静态 + API 片段 |
 | \`scripts/\` | 部署 / 构建 / 备份脚本 |
 | \`docs/packaging.md\` | 打包与交付（完整文档） |
@@ -211,7 +210,6 @@ bash scripts/deploy-baota-static.sh
 | 站点 | 根目录 |
 |------|--------|
 | admin.example.com | \`frontend/admin-web/dist\` |
-| portal.example.com | \`frontend/portal-web/dist\` |
 
 每个站点：伪静态见 \`deploy/baota/rewrite-*.conf\`，API 见 \`server-snippet-*-api.conf\`。
 
@@ -293,7 +291,6 @@ for req in \
   backend/alembic.ini \
   backend/.env.example \
   frontend/admin-web/dist/index.html \
-  frontend/portal-web/dist/index.html \
   frontend/landing/index.html ; do
   case "$HAYSTACK" in
     *$'\n'"$PKG_NAME/$req"$'\n'*) ;;
@@ -396,7 +393,7 @@ fi
 # ---- 提示：包内仍有 git 未跟踪的文件 ----
 # 构建产物（dist / 插件产物）与 PACKAGE.md 本就未跟踪，属正常；
 # 其余未跟踪文件多为尚未提交的开发内容，会跟着 tar 一起交付出去，需要人工过一眼。
-BUILD_ARTIFACTS='^(PACKAGE.md|frontend/(admin-web|portal-web|landing-web)/dist/|frontend/landing/|backend/src/cenkor_admin/static/apps/)'
+BUILD_ARTIFACTS='^(PACKAGE.md|frontend/(admin-web|landing-web)/dist/|frontend/landing/|backend/src/cenkor_admin/static/apps/)'
 UNTRACKED="$(comm -23 \
   <(tar -tzf "$ARCHIVE" | sed "s|^$PKG_NAME/||" | grep -v '/$' | sort -u) \
   <(cd "$ROOT" && git -c core.quotePath=false ls-files | sort -u) 2>/dev/null \

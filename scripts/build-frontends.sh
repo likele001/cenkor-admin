@@ -20,10 +20,16 @@ cd frontend/admin-web
 npm install --silent 2>/dev/null || npm install
 VITE_API_BASE_URL="$API_BASE" npm run build
 
-info "构建 portal-web..."
-cd ../portal-web
-npm install --silent 2>/dev/null || npm install
-VITE_API_BASE_URL="$API_BASE" npm run build
+# portal-web 是商店前台（私有资产，.gitignore 已排除）。
+# 与 developer-web 同样处理：存在才构建，开源 checkout / CI 自动跳过。
+if [ -d ../portal-web ]; then
+  info "构建 portal-web..."
+  cd ../portal-web
+  npm install --silent 2>/dev/null || npm install
+  VITE_API_BASE_URL="$API_BASE" npm run build
+else
+  info "跳过 portal-web（商店前台，未随开源仓库分发）"
+fi
 
 info "构建 developer-web..."
 # developer-web 是闭源商业资产（.gitignore 显式排除），开源仓库/CI 的干净 checkout 里不存在，
@@ -74,7 +80,6 @@ cd ../..
 info "完成"
 echo ""
 echo "  管理后台 dist: frontend/admin-web/dist"
-echo "  用户中心 dist: frontend/portal-web/dist"
 echo "  开发者中心 dist: frontend/developer-web/dist"
 echo "  品牌落地页 dist: frontend/landing-web/dist（已同步到 frontend/landing/ 线上目录）"
 echo ""

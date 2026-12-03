@@ -161,7 +161,10 @@ services:
     ports:
       - "${FS_ADMIN_WEB_PORT:-5185}:80"
 
+  # 商店前台（portal-web）是私有资产：源码不在开源仓库（见 .gitignore），
+  # 默认不构建。私有部署需要它时：docker compose --profile portal up -d
   portal-web:
+    profiles: ["portal"]
     build:
       context: .
       dockerfile: docker/fullstack/frontend.Dockerfile
