@@ -182,7 +182,8 @@ bash scripts/deploy-baota-static.sh    # 构建 dist + 起后端
 ## 模块
 
 - **admin-web** — CMS / RBAC / 应用中心 / 审计
-- **portal-web** — 注册 / 登录 / 资料
+- **portal-web** — 商店前台（注册 / 登录 / 资料）。**私有资产，不在本仓库**，
+  源码用 `.gitignore` 排除；开源版直接用官方商店。
 - **backend** — FastAPI + Celery + 公开 CMS API（`/api/v1/public/*`）
 
 ## 打包交付

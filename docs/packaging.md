@@ -2,7 +2,9 @@
 
 本文档描述如何将 **Cenkor Admin 核心平台**打成可交付压缩包，以及接收方如何解压部署。
 
-> 核心平台 = `backend` + `admin-web` + `portal-web` + 部署脚本与文档。  
+> 核心平台 = `backend` + `admin-web` + 部署脚本与文档。  
+> 商店前台 `portal-web` 是私有资产，源码不进开源仓库、dist 不进核心包；
+> 开源部署直接连官方商店（配置项 `MARKET_HUB_URL`）。  
 > **不含**外部官网（`www.cenkor.cn` / `/www/wwwroot/website`），官网见 [addons/website_cms.md](addons/website_cms.md)。
 
 ---
@@ -63,8 +65,6 @@ release/cenkor-admin-core-<version>-<YYYYMMDD>.tar.gz
 | `backend/` | FastAPI 源码、**公开链** Alembic 迁移、`pyproject.toml` |
 | `frontend/admin-web/dist/` | 管理后台**已构建**静态文件 |
 | `frontend/admin-web/src/` | 管理后台源码（便于二次开发） |
-| `frontend/portal-web/dist/` | 用户中心**已构建**静态文件 |
-| `frontend/portal-web/src/` | 用户中心源码 |
 | `frontend/landing-web/` | 品牌落地页（源码 + dist） |
 | `frontend/landing/` | 官网线上目录（nginx 直接服务 `admin.cenkor.cn/landing/`）。构建产物**不入 git**，打包时从磁盘收集；只有 6 个不参与构建的旧静态页来自跟踪清单 |
 | `frontend/design-tokens/` | 设计 token |
@@ -166,7 +166,7 @@ bash scripts/gen-secrets.sh
 
 ```bash
 # 改成你的域名
-CORS_ORIGINS=https://admin.your.com,https://portal.your.com
+CORS_ORIGINS=https://admin.your.com
 FEISHU_REDIRECT_URI=https://admin.your.com/auth/feishu/callback
 
 # 同域反代 /api/ 时留空；独立 API 子域则填写
@@ -198,7 +198,6 @@ docker compose -f docker-compose.baota-static.yml exec -T backend python -m cenk
 | 站点 | 根目录 | 伪静态 | API 片段 |
 |------|--------|--------|----------|
 | 管理后台 | `frontend/admin-web/dist` | `deploy/baota/rewrite-admin.conf` | `deploy/baota/server-snippet-admin-api.conf` |
-| 用户中心 | `frontend/portal-web/dist` | `deploy/baota/rewrite-portal.conf` | `deploy/baota/server-snippet-portal-api.conf` |
 
 > **只有 2 个站点。** `deploy/baota/` 里还有 `rewrite-developer.conf` /
 > `server-snippet-developer-api.conf`，那是 Cenkor 自有实例的开发者门户
@@ -212,7 +211,6 @@ docker compose -f docker-compose.baota-static.yml exec -T backend python -m cenk
 ```bash
 curl -s http://127.0.0.1:8002/api/health
 curl -sI https://admin.your.com/
-curl -sI https://portal.your.com/
 curl -s https://admin.your.com/api/health
 ```
 
@@ -224,7 +222,7 @@ curl -s https://admin.your.com/api/health
 
 | 变量 | 开发 | 生产 | 说明 |
 |------|------|------|------|
-| `CORS_ORIGINS` | localhost | 必填 | admin + portal 域名，逗号分隔 |
+| `CORS_ORIGINS` | localhost | 必填 | 允许的前端域名，逗号分隔（核心只有 admin；私有部署另加 portal） |
 | `VITE_API_BASE_URL` | 空 | 通常空 | 构建前端时注入；同域反代留空 |
 | `BACKEND_HOST_PORT` | — | `8002` | 宿主机后端端口 |
 | `DATABASE_URL` | docker | 宿主机或容器 | PostgreSQL 连接串（本机生产指向宿主机 `127.0.0.1:5432`） |

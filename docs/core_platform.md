@@ -18,7 +18,7 @@ cenkor-admin/
 │       └── api/              路由（v1 自动注册 apps/*/router.py）
 ├── frontend/
 │   ├── admin-web/            管理后台（CMS / RBAC / 应用中心 / 审计）
-│   ├── portal-web/           用户中心（注册 / 登录 / 资料）
+│   ├── portal-web/           商店前台（私有资产，不在开源仓库；注册 / 登录 / 资料）
 │   ├── developer-web/        开发者门户（开发文档 / 提交应用）
 │   ├── landing-web/          落地页（挂在 admin.cenkor.cn/landing/）
 │   └── design-tokens/        设计变量（CSS exports，无需构建）
@@ -36,7 +36,7 @@ cenkor-admin/
 |------|------|
 | **backend** | REST API、JWT 鉴权、RBAC、CMS 内容管理、应用中心、审计、计费 |
 | **admin-web** | 运营后台 SPA |
-| **portal-web** | 终端用户 SPA |
+| **portal-web** | 商店前台 SPA（私有资产，不随开源仓库分发） |
 | **developer-web** | 开发者门户 SPA |
 | **中间件** | PostgreSQL 16、Redis 7、MinIO —— **宿主机原生服务**，非容器 |
 | **对象存储** | 主存储为云端七牛云 Kodo，本地 MinIO 作双写备份 |

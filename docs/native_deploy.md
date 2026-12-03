@@ -82,7 +82,7 @@ bash scripts/reset-admin-password.sh --password '你的新口令'  # 指定新�
 | `cenkor-backend.service` | FastAPI uvicorn |
 | `cenkor-celery.service` | Celery worker |
 | `cenkor-admin-web.service` | 管理后台静态 |
-| `cenkor-portal-web.service` | 用户中心静态 |
+| `cenkor-portal-web.service` | 商店前台静态（**私有部署才有**，该 unit 文件不存在时 `install-native.sh` 会自动跳过） |
 
 ```bash
 systemctl status cenkor-backend

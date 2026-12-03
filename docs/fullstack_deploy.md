@@ -11,7 +11,7 @@
 
 
 > 在原有「后端裸机 + dev Docker 依赖」之上，提供一套 **自包含全栈** 可选方案：
-> 后端 + Celery + PostgreSQL + Redis + MinIO + 前端（admin / portal 两个开源前端）
+> 后端 + Celery + PostgreSQL + Redis + MinIO + 前端（admin-web；商店前台 portal-web 为私有资产，默认不构建）
 > 全部容器化，前端**内置 Nginx** 托管静态资源并反向代理 `/api`，开箱即用。
 > （开发者门户 developer-web 为闭源模块，不在本仓库，见下表说明。）
 
@@ -28,7 +28,6 @@
 |------|----------------|
 | 后端 API（含 `/api/docs`） | `8001` |
 | 管理后台 admin-web | `5185` |
-| 门户 portal-web | `5192` |
 | 开发者门户 developer-web | `5175`（**可选**，闭源模块，需 `--profile developer`） |
 | PostgreSQL | `5543` |
 | Redis | `6382` |
@@ -318,5 +317,5 @@ bash docker/fullstack/build-multiarch.sh [--push]
 在此目录下：
 - `docker/fullstack/backend.Dockerfile` —— 后端生产镜像
 - `docker/fullstack/entrypoint.sh` —— 后端容器入口（自动迁移 + 幂等灌种子数据）
-- `docker/fullstack/frontend.Dockerfile` —— 前端镜像（`--build-arg FRONTEND=admin-web|portal-web|developer-web`）
+- `docker/fullstack/frontend.Dockerfile` —— 前端镜像（`--build-arg FRONTEND=admin-web|portal-web|developer-web`（后两者为私有资产，默认不构建））
 - `docker/fullstack/nginx-app.conf` —— 前端内置 Nginx（托管 + `/api` 反代 + WebSocket）

@@ -4,7 +4,7 @@
 > 生产架构与部署见 [`deploy.md`](deploy.md)。
 
 
-> **不属于核心平台。** 核心仅含 admin-web + portal-web + backend。  
+> **不属于核心平台。** 核心仅含 admin-web + backend（`portal-web` 是私有资产，不随开源仓库分发）。  
 > 本文描述如何把**外部营销站**（独立 HTML 项目）接到 CMS 公开 API。
 
 ---

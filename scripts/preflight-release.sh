@@ -18,7 +18,10 @@
 #   4. 迁移能跑           全新空库 alembic upgrade heads（建独立库，不碰开发库）
 #   5. ORM ↔ 迁移漂移     scripts/check-orm-drift.py --strict
 #   6. 后端测试           pytest（与 CI 同口径：排除需要真服务的集成测试）
-#   7. 前端构建           admin-web / portal-web 的 vue-tsc + vite build
+#   7. 前端构建           admin-web 的 vue-tsc + vite build（portal-web 若存在也构建）
+#                         ⚠️ CI 的 matrix 只有 admin-web —— portal-web 是私有资产，
+#                            已退出开源仓库（见 .gitignore）。本机若留着目录就会一并构建，
+#                            这是预期行为，不影响与 CI 的一致性。
 #   8. 前端 lock 一致性   scripts/check-npm-lock.py
 #
 # 设计要点：

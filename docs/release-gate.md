@@ -112,6 +112,10 @@ Docker Images (multi-arch)                     → skipped
 GitHub Release                                 → skipped
 ```
 
+> 注：这份记录是 2026-12-03 当时的样子。此后 `portal-web`（商店前台）已
+> 作为私有资产退出开源仓库，CI 的 frontend matrix 只剩 `[admin-web]`，
+> 上面那行 `(portal-web)` 不会再出现。保留原样以存证当次实测。
+
 Backend job 内部的步骤状态，正是期望的样子：
 
 ```
@@ -161,7 +165,7 @@ job（Preflight / Core Package / Docker / GitHub Release）全部 skipped ——
 | Init DB & Run migrations | 迁移能不能真的在空库跑完 |
 | **ORM ↔ 迁移漂移** | ORM 有表/列、迁移没建（这类 alembic 不报错、测试测不到） |
 | 后端测试 | pytest（排除需真服务的集成测试，与 CI 同口径） |
-| 前端 type check + build | admin-web / portal-web 各一份 |
+| 前端 type check + build | admin-web（`portal-web` 已退出开源仓库，matrix 只剩 admin-web） |
 | 前端 lock 一致性 | 某个 workspace 改依赖把别的 workspace 的 lock 记录删掉 |
 
 ### 3.5 顺手修的：`integration` job 在发版时被跳过
@@ -247,7 +251,7 @@ bash scripts/preflight-release.sh --tag v0.7.1 # 顺便校验 tag 与 VERSION �
 4. 空库全量迁移（**建独立临时库 `<db>_preflight`，跑完即删，绝不动开发库**）
 5. ORM ↔ 迁移漂移（对着上一步那个刚迁移完的临时库比）
 6. 后端测试（与 CI 同口径）
-7. 前端构建（admin-web / portal-web）
+7. 前端构建（admin-web；`portal-web` 是私有资产，本机有目录才构建）
 8. 前端 lock 一致性
 
 ### 5.1 本机验时两处会「误报」（第三处是已修的 bug）
