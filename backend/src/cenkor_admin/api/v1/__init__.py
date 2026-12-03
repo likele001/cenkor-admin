@@ -102,7 +102,11 @@ api_v1_router.include_router(cms_tracking_router, prefix="/public", tags=["track
 # 所以页面渲染单独占一个前缀 /api/v1/page —— 里面只有页面路由和兜底反解，
 # 不跟任何 JSON 接口抢名字。官网静态站读 JSON 仍然走 /api/v1/public。
 from cenkor_admin.apps.cms.cms_page_router import router as cms_page_router
+from cenkor_admin.apps.member.pages import router as member_pages_router
 
+# 会员页面必须排在 cms_page_router 之前：后者带有 {full_path:path} 兜底路由，
+# 先注册兜底会把 /page/login、/page/account 全部吃掉。
+api_v1_router.include_router(member_pages_router, prefix="/page", tags=["member-page"])
 api_v1_router.include_router(cms_page_router, prefix="/page", tags=["page"])
 
 
@@ -184,6 +188,23 @@ if monitor_router is not None:
         dependencies=[Depends(get_current_user)],
     )
 # CMS MCP（Agent 接入）：鉴权走 MCP_API_KEY，绝不能套登录依赖，否则 Agent 进不来
+# 站点会员中心：公开 API（Cookie 身份）+ 后台管理 API
+from cenkor_admin.apps.member.admin_router import router as member_admin_router
+from cenkor_admin.apps.member.page_actions import router as member_page_actions_router
+from cenkor_admin.apps.member.public_router import router as member_public_router
+from cenkor_admin.apps.member.posts_router import router as member_posts_router
+
+api_v1_router.include_router(member_public_router, prefix="/member", tags=["member"])
+api_v1_router.include_router(member_posts_router, prefix="/member", tags=["member-posts"])
+api_v1_router.include_router(
+    member_page_actions_router, prefix="/member/page", tags=["member-page"],
+    include_in_schema=False,
+)
+api_v1_router.include_router(
+    member_admin_router, prefix="/cms/member-admin", tags=["member-admin"],
+    dependencies=[Depends(get_current_user), Depends(cms_permission_guard)],
+)
+
 api_v1_router.include_router(cms_mcp_router, prefix="/cms", tags=["cms-mcp"])
 api_v1_router.include_router(
     rbac_router, prefix="/rbac", tags=["rbac"],

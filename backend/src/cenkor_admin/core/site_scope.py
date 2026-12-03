@@ -122,7 +122,17 @@ def scoped_models() -> tuple[type, ...]:
             Tag,
         )
         from cenkor_admin.apps.cms.template_models import CmsTemplate
+        from cenkor_admin.apps.comments.models import Comment
         from cenkor_admin.apps.forms.models import Form
+        from cenkor_admin.apps.member.models import (
+            Member,
+            MemberAddress,
+            MemberFavorite,
+            MemberLevel,
+            MemberLoginLog,
+            MemberMessage,
+            MemberPointLog,
+        )
 
         # 批次与批次条目也带 site_id：一个站点的批量生产不该被别的站点看到，
         # 更不该把草稿写进别的站点。
@@ -133,6 +143,8 @@ def scoped_models() -> tuple[type, ...]:
             SiteConfig,
             # 内容归属
             Entry, EntryLink, Category, Tag, Media, Product, Case, News, Page, Form,
+            # 内容评论（按站点隔离，避免多站串评论）
+            Comment,
             # 批量生产与 AI 产物
             CmsAiBatchJob, CmsAiBatchItem, CmsAiGeneration, CmsAiReview,
             CmsAiAbRun, CmsAiVideoJob, CmsAiMemory, CmsAiEntryDigest, CmsAiSession,
@@ -142,6 +154,9 @@ def scoped_models() -> tuple[type, ...]:
             CmsPublishChannel, CmsTrackEvent, CmsEntryStatsDaily, CmsSearchLog,
             # 建站方案 / 收录推送 / A/B
             SitePlan, SitePlanItem, SeoPushJob, AbTest,
+            # 站点会员中心：会员、等级、地址、积分、登录日志、收藏、站内信
+            Member, MemberLevel, MemberAddress, MemberPointLog,
+            MemberLoginLog, MemberFavorite, MemberMessage,
             # 巡检（闭源模块，公开包中为空）
             *_mon_models,
         )
