@@ -25,6 +25,17 @@ _WINDOW = 60.0         # 秒
 # 按路径前缀覆盖限额，长的前缀优先匹配
 _PATH_RULES: tuple[tuple[str, int], ...] = (
     ("/api/v1/public/track", 600),
+    # 会员登录/注册/改密：防密码爆破，比默认档更严
+    ("/api/v1/member/login", 10),
+    ("/api/v1/member/register", 5),
+    ("/api/v1/member/password", 5),
+)
+
+# 参与限流的路径前缀。原先只有 /api/v1/public/，
+# 会员中心挂在 /api/v1/member/ 下，登录接口完全不受限 —— 可被无限次撞库。
+_GUARDED_PREFIXES: tuple[str, ...] = (
+    "/api/v1/public/",
+    "/api/v1/member/",
 )
 
 # 桶数量超过这个值时清理空桶，防止长期运行内存缓慢增长
@@ -55,7 +66,7 @@ def _sweep(now: float) -> None:
 
 async def rate_limit_middleware(request: Request, call_next):
     path = request.url.path
-    if request.method in ("POST", "PUT", "PATCH", "DELETE") and path.startswith("/api/v1/public/"):
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and path.startswith(_GUARDED_PREFIXES):
         limit = _limit_for(path)
         key = f"{request.client.host if request.client else 'unknown'}:{limit}"
         now = time.monotonic()
