@@ -90,10 +90,26 @@ interface MenuItem {
   sort?: number
 }
 
+// 会员管理菜单由后端按站点动态生成，老库可能还没有这条记录。
+// 这里做一次性兜底，保证升级后不用先去菜单表里手动加才能看到入口。
+const MEMBER_MENU: MenuItem = {
+  id: 9998,
+  key: 'cms:members',
+  title: '会员管理',
+  path: '/cms/members',
+  parent_id: null,
+  icon: 'users',
+  sort: 80,
+}
+function withMemberMenu(items: MenuItem[]): MenuItem[] {
+  if (items.some((m) => m.path === '/cms/members')) return items
+  return [...items, MEMBER_MENU]
+}
+
 const flatMenus = computed(() => {
   const backend = me.value?.menus ?? []
   const plugins = pluginMenus.value
-  if (!plugins.length) return backend
+  if (!plugins.length) return withMemberMenu(backend)
   // 将插件菜单转换为与后端菜单相同的格式合并
   // 按 (key, path) 去重：后端优先（已绑定角色权限），插件仅作补充
   const seen = new Set<string>()
@@ -114,7 +130,7 @@ const flatMenus = computed(() => {
       sort: m.sort ?? 90,
     })
   }
-  return [...backend, ...pluginItems]
+  return withMemberMenu([...backend, ...pluginItems])
 })
 
 const navKeyMap: Record<string, string> = {
@@ -129,6 +145,7 @@ const navKeyMap: Record<string, string> = {
   '/cms/site': 'nav.site',
   '/cms/url-rules': 'nav.urlRules',
   '/cms/media': 'nav.media',
+  '/cms/members': 'nav.members',
   '/cms/templates': 'nav.templates',
   '/cms/theme-market': 'nav.themeMarket',
   '/system/users': 'nav.users',

@@ -117,6 +117,8 @@ const routes: RouteRecordRaw[] = [
       { path: 'cms/analytics', name: 'cms-analytics', component: () => import('@/views/cms/AnalyticsView.vue'), meta: { permission: 'cms:ai:read' } },
       { path: 'cms/publish-channels', name: 'cms-publish-channels', component: () => import('@/views/cms/PublishChannelsView.vue'), meta: { permission: 'cms:ai:read' } },
       { path: 'cms/media', name: 'cms-media', component: MediaView, meta: { permission: 'media:upload' } },
+      // 站点会员管理（每站独立会员：账号、积分、等级权益）
+      { path: 'cms/members', name: 'cms-members', component: () => import('@/views/cms/MemberManageView.vue'), meta: { permission: 'cms:site:read' } },
       // System
       { path: 'system/users', name: 'system-users', component: UsersListView, meta: { permission: 'rbac:user:read' } },
       { path: 'system/portal-users', name: 'system-portal-users', component: PortalUsersListView, meta: { permission: 'portal:users:read' } },

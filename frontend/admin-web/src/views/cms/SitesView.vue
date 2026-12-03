@@ -54,6 +54,7 @@ interface Site {
   status: string
   sort: number
   geo: { city?: string | null; district?: string | null; area?: string | null } | null
+  settings?: Record<string, any> | null
   stats: Stats
 }
 
@@ -286,7 +287,10 @@ function openEdit(s: Site) {
     domain: s.domain || '',
     locale: s.locale || 'zh-CN',
     sort: s.sort ?? 0,
+    theme: (s.settings?.['cms.theme'] as string) || 'default',
   })
+  // 主题列表按站点取：分站可能装了自己的一套主题
+  loadThemes(s.id)
   const g = s.geo || {}
   Object.assign(geoForm, { city: g.city || '', district: g.district || '', area: g.area || '' })
   showForm.value = true
@@ -311,6 +315,17 @@ async function save() {
     }
     if (editingId.value) {
       await api.put(`/api/v1/cms/sites/${editingId.value}`, payload)
+      // 主题走专用接口：它会清掉该站的模板与静态页缓存；
+      // 只塞进 settings 保存的话，前台可能一直显示旧主题。
+      const before = sites.value.find((x) => x.id === editingId.value)
+      const prevTheme = (before?.settings?.['cms.theme'] as string) || 'default'
+      const nextTheme = form.theme || 'default'
+      if (nextTheme !== prevTheme) {
+        await api.put('/api/v1/cms/templates/themes/active', {
+          theme: nextTheme,
+          site_id: editingId.value,
+        })
+      }
       notice.value = t("sites.已保存_e5ggd")
     } else {
       payload.key = form.key.trim()
@@ -351,18 +366,24 @@ function enter(s: Site) {
   router.push('/')
 }
 
-async function loadThemes() {
-  if (themeOptions.value.length) return
+const themeOptionsFor = ref<number | null>(null)
+
+async function loadThemes(siteId?: number) {
+  const target = siteId ?? themeOptionsFor.value ?? getSiteId() ?? 1
+  if (themeOptions.value.length && themeOptionsFor.value === target) return
   try {
     const { data } = await api.get<{ items: { theme: string; name: string }[] }>(
       '/api/v1/cms/templates/themes',
+      { params: { site_id: target } },
     )
     themeOptions.value = (data.items || []).map((t) => ({ theme: t.theme, name: t.name }))
+    themeOptionsFor.value = target
   } catch {
     // 主题列表拿不到也不能挡住建站，至少保留 default。
     themeOptions.value = []
   }
   if (!themeOptions.value.length) {
+    themeOptionsFor.value = target
     themeOptions.value = [
       { theme: 'default', name: 'Default' },
       { theme: 'blog', name: 'Blog' },
@@ -454,7 +475,7 @@ onMounted(() => {
           <label class="block text-sm text-ink-600">{{ t("sites.绑定域名_gdo4af") }}
             <input v-model="form.domain" class="input mt-1 text-sm" :placeholder="t('sites.例如_1697yh')" />
           </label>
-          <label v-if="!editingId" class="block text-sm text-ink-600">{{ t("sites.站点模板_9k2m4x") }}
+          <label class="block text-sm text-ink-600">{{ t("sites.站点模板_9k2m4x") }}
             <select v-model="form.theme" class="input mt-1 text-sm">
               <option v-for="opt in themeOptions" :key="opt.theme" :value="opt.theme">{{ opt.name }}</option>
             </select>

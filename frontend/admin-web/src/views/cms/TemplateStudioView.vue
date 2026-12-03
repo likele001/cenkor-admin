@@ -8,9 +8,13 @@ import { html as htmlLang } from '@codemirror/lang-html'
 import { css as cssLang } from '@codemirror/lang-css'
 import { setDiagnostics, lintGutter, type Diagnostic } from '@codemirror/lint'
 import { api } from '@/lib/api'
+import { getSiteId } from '@/lib/site'
 import ThemeSettingsDialog from '@/components/cms/ThemeSettingsDialog.vue'
 
 const BASE = '/api/v1/cms/templates'
+// 模板与主题都按站点存；请求不带 site_id 会落到后端默认站（1），
+// 表现是「在分站工作台改了模板，前台一点变化都没有」。
+const currentSiteId = () => getSiteId() ?? 1
 
 interface ThemeItem {
   theme: string
@@ -208,7 +212,7 @@ function errText(e: any, fallback = '操作失败'): string {
 }
 
 async function loadThemes() {
-  const { data } = await api.get(`${BASE}/themes`)
+  const { data } = await api.get(`${BASE}/themes`, { params: { site_id: currentSiteId() } })
   themes.value = data.items
   activeTheme.value = data.active
   if (!themes.value.find((t) => t.theme === currentTheme.value)) currentTheme.value = data.active
@@ -217,7 +221,7 @@ async function loadThemes() {
 async function loadFiles() {
   loadingFiles.value = true
   try {
-    const { data } = await api.get(`${BASE}/files`, { params: { theme: currentTheme.value } })
+    const { data } = await api.get(`${BASE}/files`, { params: { theme: currentTheme.value, site_id: currentSiteId() } })
     files.value = data.items
     if (!files.value.find((f) => f.path === currentPath.value)) {
       currentPath.value = files.value.find((f) => f.path === 'detail.html')?.path || files.value[0]?.path || ''
@@ -229,7 +233,7 @@ async function loadFiles() {
 
 async function loadFile(path: string) {
   if (!path) return
-  const { data } = await api.get(`${BASE}/file`, { params: { theme: currentTheme.value, path } })
+  const { data } = await api.get(`${BASE}/file`, { params: { theme: currentTheme.value, path, site_id: currentSiteId() } })
   currentPath.value = path
   originContent.value = data.content || ''
   sourceKind.value = data.source
@@ -341,6 +345,7 @@ async function runPreview() {
       kind: previewKind.value,
       slug: previewSlug.value || null,
       theme: currentTheme.value,
+      site_id: currentSiteId(),
     })
     if (data.ok) previewHtml.value = data.html
     else previewHtml.value = `<pre style="padding:24px;color:#b91c1c;font:13px/1.6 monospace;white-space:pre-wrap">${escapeHtml(data.error || '渲染失败')}</pre>`
@@ -363,6 +368,7 @@ async function save() {
   try {
     const { data } = await api.put(`${BASE}/file`, {
       theme: currentTheme.value,
+      site_id: currentSiteId(),
       path: currentPath.value,
       content: content.value,
     })
@@ -396,7 +402,7 @@ async function revert() {
   }
   if (!window.confirm(`确定放弃对 ${currentPath.value} 的修改，回落到内置版本？`)) return
   try {
-    await api.delete(`${BASE}/file`, { params: { theme: currentTheme.value, path: currentPath.value } })
+    await api.delete(`${BASE}/file`, { params: { theme: currentTheme.value, path: currentPath.value, site_id: currentSiteId() } })
     await loadFiles()
     await loadFile(currentPath.value)
     flash('ok', t("templateStudio.已回落到_1310od"))
@@ -413,7 +419,7 @@ async function openDiff() {
     return
   }
   try {
-    const { data } = await api.get(`${BASE}/diff`, { params: { theme: currentTheme.value, path: currentPath.value } })
+    const { data } = await api.get(`${BASE}/diff`, { params: { theme: currentTheme.value, path: currentPath.value, site_id: currentSiteId() } })
     diffText.value = data.diff || t("templateStudio.text_omnkhu")
     diffStat.value = { added: data.added, removed: data.removed }
     showDiff.value = true
@@ -456,7 +462,7 @@ async function createTheme() {
   const name = newTheme.value.trim()
   if (!name) return
   try {
-    const { data } = await api.post(`${BASE}/themes`, { theme: name, from_theme: currentTheme.value })
+    const { data } = await api.post(`${BASE}/themes`, { theme: name, from_theme: currentTheme.value, site_id: currentSiteId() })
     flash('ok', `已从 ${data.from_theme} 复制 ${data.files} 个文件创建主题 ${data.theme}`)
     newTheme.value = ''
     await loadThemes()
@@ -468,7 +474,7 @@ async function createTheme() {
 
 async function activateTheme() {
   try {
-    await api.put(`${BASE}/themes/active`, { theme: currentTheme.value })
+    await api.put(`${BASE}/themes/active`, { theme: currentTheme.value, site_id: currentSiteId() })
     await loadThemes()
     flash('ok', `站点已切换到主题「${currentTheme.value}」`)
   } catch (e: any) {
@@ -479,7 +485,7 @@ async function activateTheme() {
 async function deleteTheme() {
   if (!window.confirm(`确定删除主题「${currentTheme.value}」的全部文件？删除后不可恢复。`)) return
   try {
-    const { data } = await api.delete(`${BASE}/themes/${currentTheme.value}`)
+    const { data } = await api.delete(`${BASE}/themes/${currentTheme.value}`, { params: { site_id: currentSiteId() } })
     flash('ok', `已删除 ${data.deleted} 个文件`)
     await loadThemes()
     await switchTheme(activeTheme.value)
@@ -490,7 +496,7 @@ async function deleteTheme() {
 
 async function exportTheme() {
   try {
-    const res = await api.get(`${BASE}/export`, { params: { theme: currentTheme.value }, responseType: 'blob' })
+    const res = await api.get(`${BASE}/export`, { params: { theme: currentTheme.value, site_id: currentSiteId() }, responseType: 'blob' })
     const url = URL.createObjectURL(res.data as Blob)
     const a = document.createElement('a')
     a.href = url
@@ -512,6 +518,7 @@ async function doImport(ev: Event) {
   const form = new FormData()
   form.append('file', file)
   form.append('theme', currentTheme.value.trim())
+  form.append('site_id', String(currentSiteId()))
   form.append('overwrite', 'true')
   try {
     const { data } = await api.post(`${BASE}/import`, form)
@@ -845,6 +852,7 @@ watch(currentPath, (p) => { if (p) loadFile(p) })
   <ThemeSettingsDialog
     :open="showThemeSettings"
     :theme="currentTheme"
+    :site-id="currentSiteId()"
     @close="showThemeSettings = false"
     @saved="onThemeSaved"
   />

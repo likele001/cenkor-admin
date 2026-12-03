@@ -12,6 +12,7 @@ const { t } = useI18n()
  */
 import { ref, onMounted, computed } from 'vue'
 import { api } from '@/lib/api'
+import { getSiteId } from '@/lib/site'
 
 // ---- 类型 ----
 interface ThemeItem {
@@ -106,7 +107,7 @@ async function loadMarket() {
   error.value = ''
   try {
     const { data } = await api.get('/api/v1/cms/theme-market/catalog', {
-      params: { page: marketPage.value, page_size: 24, q: marketSearch.value },
+      params: { page: marketPage.value, page_size: 24, q: marketSearch.value, site_id: getSiteId() ?? 1 },
     })
     marketItems.value = data.items
     marketTotal.value = data.total
@@ -120,7 +121,7 @@ async function loadMarket() {
 async function loadInstalled() {
   loading.value = true
   try {
-    const { data } = await api.get('/api/v1/cms/theme-market/installed')
+    const { data } = await api.get('/api/v1/cms/theme-market/installed', { params: { site_id: getSiteId() ?? 1 } })
     installedItems.value = data.items
   } catch (e: any) {
     error.value = e?.response?.data?.detail || t("dashboard.loadFailed")
@@ -196,6 +197,7 @@ async function doInstall() {
       app_key: installTarget.value.key,
       license_key: licenseKey.value,
       activate: activateAfterInstall.value,
+      site_id: getSiteId() ?? 1,
     })
     showInstallDialog.value = false
     await loadMarket()
