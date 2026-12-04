@@ -159,28 +159,40 @@ cd admin
 
 ### 3.2 创建 Python 虚拟环境
 
-**方式一：面板创建（推荐）**
+**必须是「虚拟环境」，不要选系统级环境。**
 
 网站 → **Python 项目 → 环境管理 → 添加环境**：
 
 | 字段 | 值 |
 |---|---|
-| 环境名称 | `cenkor` |
-| Python 版本 | 3.11 或 3.12 |
-| 安装方式 | 在线安装 / 使用系统 Python |
+| 环境名称 | `cenkor`（和面板里显示的一致即可） |
+| Python 版本 | **3.11 或 3.12** |
+| 环境类型 | **虚拟环境** |
 
-创建后环境路径是 `/www/server/pyporject_evn/cenkor`（宝塔目录名拼写就是 `pyporject_evn`）。
+> ⚠️ 如果你面板里的 `cenkor` 显示为「虚拟环境 · Python **3.15.0**」：不要直接用。
+> 项目虽然只要求 `>=3.11`，但实测 SQLAlchemy 2.0.36 在 3.15 下 import 就直接
+> `TypeError: descriptor '__getitem__' requires a 'typing.Union' object`；
+> asyncpg、psycopg2-binary、pydantic-core、bcrypt 等依赖也常缺 cp315 预编译 wheel，
+> `pip install` 会现场编译，极易失败。
+> **请在环境管理里把它重建成 3.11 / 3.12**，或新建 `cenkor312` 并同步替换下文路径。
+>
+> 系统级 `Python 3.10.12` 低于项目最低版本要求（3.11），也不能选。
+> 确实只能用 3.15 时，至少把 SQLAlchemy 升到 2.1+：`pip install -U 'sqlalchemy[asyncio]'`。
+
+创建后路径以面板显示为准，通常是 `/www/server/pyporject_evn/cenkor`（宝塔目录名拼写就是 `pyporject_evn`）。
 
 **方式二：已有环境时确认**
 
 ```bash
+# 路径按面板里实际显示的改
 /www/server/pyporject_evn/cenkor/bin/python3 -V
-# 没有该目录就回方式一，用面板创建，不要手动猜路径
+# 期望 Python 3.11.x 或 3.12.x；显示 3.15 / 3.10 就回方式一重建
 ```
 
 ### 3.3 安装 Python 依赖
 
 ```bash
+# 路径按面板「环境管理」里显示的实际路径改（如 cenkor312）
 export VENV=/www/server/pyporject_evn/cenkor
 cd /www/wwwroot/admin/backend
 
@@ -195,6 +207,29 @@ $VENV/bin/pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirement
 ```
 
 > 依赖先装好，下一步的配置自检才能跑。
+>
+> 面板「安装依赖包」是**逐条 pip 安装**，40 多个包要跑几分钟，安装期间**不要启动项目**，
+> 也不要在终端里并发跑 pip（会抢锁）。实测面板会中途报 `string index out of range`
+> 并**漏装一部分包**（asyncpg、aiobotocore、psycopg2-binary 等），所以面板装完后
+> **务必再用命令行补一遍**：
+>
+> ```bash
+> $VENV/bin/pip install -r requirements.txt
+> $VENV/bin/pip check
+> ```
+>
+> 装完先自检：
+>
+> ```bash
+> $VENV/bin/pip list | grep -iE '^(asyncpg|psycopg2-binary|bcrypt|fastapi|structlog) '
+> ```
+>
+> 重点看两个：`asyncpg` 必须存在（缺了启动会 `No module named 'asyncpg'`）；
+> `bcrypt` 必须是 **4.x**（requirements 限定了 `<5`），若被面板装成 5.x，手动降级：
+>
+> ```bash
+> $VENV/bin/pip install 'bcrypt>=4.1,<5'
+> ```
 
 ---
 
@@ -769,16 +804,21 @@ curl -s http://127.0.0.1:8002/api/health
 
 | 字段 | 值 | 说明 |
 |---|---|---|
-| 项目名称 | `cenkor` | 任意，和日志目录对应 |
-| Python 环境 | `cenkor`（3.11 / 3.12） | 没有就先去「环境管理」创建，见 §3.2 |
-| 框架 | FastAPI | 没有该选项就选「其他」 |
+| 项目名称 | `cenkoradmin` | 任意（你截图里的名字就行），和日志目录对应 |
+| Python 环境 | `cenkor` | 必须带「**虚拟环境**」标签，版本 3.11 / 3.12；显示 3.15 先去 §3.2 重建 |
 | 启动方式 | **命令行启动** | 最省事 |
 | 项目路径 | `/www/wwwroot/admin/backend` | **不是**仓库根目录 |
-| 运行目录 | `/www/wwwroot/admin/backend` | 避免误读仓库根目录的 `.env` |
 | 启动命令 | 见下 | **必须带 `--app-dir`** |
-| 环境变量 | **从文件加载** → `/www/wwwroot/admin/backend/.env` | 不要用面板 7 条 env_list |
+| 环境变量 | **从文件加载** → `/www/wwwroot/admin/backend/.env` | 面板没有「从文件加载」选项时见下方说明 |
 | 启动用户 | `www` | 与 `.env` 属主一致 |
 | 安装依赖包 | `/www/wwwroot/admin/backend/requirements.txt` | 已装过可不勾 |
+
+> 新版面板没有「运行目录」时，靠启动命令里的 `cd` / `--app-dir` 固定工作目录，
+> 避免后端误读仓库根目录的 `.env`。
+>
+> 如果「环境变量」只能逐条填键值，就把 `backend/.env` 里的 `APP_ENV`、`DEBUG`、
+> `SECRET_KEY`、`DATABASE_URL`、`REDIS_URL`、`S3_*`、`CORS_ORIGINS` 逐项填进去；
+> 能选「从文件加载」就优先用文件，改配置不用再动面板。
 
 **启动命令（照抄）：**
 
@@ -788,6 +828,24 @@ curl -s http://127.0.0.1:8002/api/health
   --app-dir /www/wwwroot/admin/backend/src
 ```
 
+> 模块名是 `cenkor_admin.main:app`（包目录 `backend/src/cenkor_admin`），**不是** `admin.main:app`。
+> 依赖没装进 venv 时必须带 `--app-dir`，否则报 `ModuleNotFoundError: No module named 'cenkor_admin'`。
+
+**要访问日志落盘时**，追加：
+
+```bash
+  --log-config /www/wwwroot/admin/backend/logconf/hub_logging.yaml
+```
+
+> 该 yaml 里的 `filename` 写死成了 `/www/wwwroot/cenkor-admin/backend/logs/...`（开发机路径）。
+> 新服务器先替换并建目录，否则 FileHandler 建不了文件、进程直接起不来：
+>
+> ```bash
+> cd /www/wwwroot/admin/backend
+> sed -i 's#/www/wwwroot/cenkor-admin/backend#/www/wwwroot/admin/backend#g' logconf/hub_logging.yaml
+> mkdir -p logs && chown www:www logs
+> ```
+
 ### 9.1 为什么不能加 `--workers`
 
 后端启动的 lifespan 里会执行数据库迁移、初始化存储等操作。开多个 worker 会**并发跑迁移**，
@@ -796,7 +854,9 @@ curl -s http://127.0.0.1:8002/api/health
 ### 9.2 重启与日志
 
 - **重启**：Python 项目 → `cenkor` → 重启
-- **日志**：项目详情页 → 日志
+- **日志**：项目详情页 → 日志；`error.log` 里出现
+  `ModuleNotFoundError: No module named 'admin'` 就是启动命令模块名写错了，
+  改成 `cenkor_admin.main:app`；出现 `Got unexpected extra arguments` 说明启动命令被换行/空格拆断了，保持单行。
 - **改代码后必须重启**，否则新接口 404
 
 ```bash
