@@ -47,6 +47,36 @@ bash scripts/upgrade.sh --git
 
 常用参数：`--skip-backup`（跳过备份）、`--python <路径>`（指定 venv python）。
 
+### B-2. 后台面板在线升级（仅 git 部署可用）
+
+管理后台「系统 → 在线升级」是上面 git 路径的图形化入口，顺序更完整：
+
+```text
+git fetch
+  → git pull --ff-only
+  → pip install -r requirements.txt     （仅当 requirements.txt 有变更）
+  → alembic upgrade heads
+  → 重建前端 dist                        （仅当 frontend/ 有变更）
+  → 提示手动重启后端
+```
+
+几点要知道的：
+
+- **先点「预演检查」**。dry-run 会列出待更新提交，并提前算出这次要不要装依赖、要不要重建前端 ——
+  这两步耗时差一个量级（几秒 vs 一分多钟），提前知道才好安排停机窗口。
+- **依赖装不上会整体中止并回滚代码**。「依赖缺了但代码更新了」等于重启就崩，比升级失败更难收拾。
+  装之前会留一份 `pip freeze` 快照到 `/www/backup/cenkor-admin/req-before-*.txt`，日志里会打出来。
+- **前端构建失败只告警、不回滚**。那时后端与数据库已经生效，不该因为前端没跟上把整次升级推回去；
+  脚本会还原旧 `dist`（避免半成品导致白屏），并提示手动执行 `bash scripts/build-frontends.sh`。
+- **不会自动重启后端**，也**不会自动回滚数据库**。失败时只 `git reset --hard` 回代码，迁移需按备份恢复。
+- **Docker 部署用不了**：镜像里没有 `.git`，面板会直接说明原因，并给出宿主机上该跑的命令。
+
+> 为什么前端要单独重建：`dist` 是未跟踪的构建产物，`git pull` 根本不会动它。
+> 少了这一步，升级后页面还是旧的 —— v0.7.1 改了升级页本身，就是这个坑。
+> 同理，少了装依赖那步，新版本一旦引入新库，重启即 `ImportError`。
+
+实现：`backend/src/cenkor_admin/apps/system/upgrade_service.py`。
+
 ### C. 手动升级（进阶）
 
 ```bash

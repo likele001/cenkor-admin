@@ -482,7 +482,7 @@
     "remoteNewCommits": "远程有 {count} 个新提交：",
     "runUpgrade": "执行升级",
     "flowTitle": "升级流程：",
-    "flowSteps": "自动备份数据库 → alembic 迁移 → 提示重启",
+    "flowSteps": "备份数据库 → 依赖（有变更时）→ alembic 迁移 → 前端重建（有变更时）→ 提示重启",
     "mustRestart": "升级完成后必须手动在宝塔面板重启后端服务才能生效！",
     "notesLabel": "更新说明（可选）",
     "notesPlaceholder": "本次升级的说明（可选）",

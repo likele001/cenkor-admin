@@ -2,10 +2,22 @@
 
 设计：
   1. 检查更新：git fetch origin → 对比 HEAD..origin/main → 返回待更新提交列表
-  2. 执行升级：git pull --ff-only origin main → alembic upgrade heads → 提示用户手动重启
+  2. 执行升级：git pull --ff-only origin main
+       → pip install（requirements.txt 有变更时）
+       → alembic upgrade heads
+       → 前端重建 dist（frontend/ 有变更时）
+       → 提示用户手动重启
   3. 不自动重启后端（部署方式各异：宝塔/systemd/docker/supervisor，重启命令不同）
   4. 回滚：git reset --hard <旧commit> → 提示用户手动重启
   5. 升级前自动备份数据库（pg_dump），代码回滚靠 git
+
+关于第 2 步为什么后来补了依赖与前端：
+
+  原先只有 git pull + alembic。两个缺口：
+    · 新版本一旦新增库，重启后直接 ImportError —— 服务起不来，比升级失败更糟；
+    · dist 是未跟踪的构建产物，git pull 根本不更新它。升级后页面还是旧的
+      （v0.7.1 改了 UpgradeView.vue，走面板升级看不到新提示，就是这个原因）。
+  两者都按「有无变更」决定是否执行，避免每次升级白白多花一分钟。
 """
 from __future__ import annotations
 
@@ -13,6 +25,7 @@ import asyncio
 import contextlib
 import os
 import shutil
+import signal
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -312,6 +325,206 @@ async def _alembic_upgrade(run, db) -> tuple[bool, str]:
         return False, text
 
 
+# ── 依赖安装 ────────────────────────────────────────────────────────────────
+
+async def _pip_install(run, db) -> tuple[bool, str]:
+    """安装后端依赖。只在 requirements.txt 有变更时调用。
+
+    失败必须让升级中止：依赖装不上却继续走完，等于把服务留在「重启就崩」
+    的状态，比升级失败更难收拾。抛错后由 run_upgrade 的 except 回滚代码。
+
+    装之前留一份 pip freeze 快照 —— pip 把新版本装上但业务跑不通时，
+    照着它就能退回原样，不用靠记忆拼版本号。
+    """
+    req = ROOT / "backend/requirements.txt"
+    await _append_log(run, db, "▸ pip install -r backend/requirements.txt（依赖有变更，预计 10~60 秒）")
+
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    snap = BACKUP_DIR / f"req-before-{_now_stamp()}.txt"
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            PYTHON_BIN, "-m", "pip", "freeze",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=60)
+        if proc.returncode == 0:
+            snap.write_bytes(out)
+            await _append_log(run, db, f"  依赖快照 → {snap}")
+    except Exception:
+        pass
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            PYTHON_BIN, "-m", "pip", "install",
+            "--disable-pip-version-check", "-q", "-r", str(req),
+            cwd=str(ROOT / "backend"),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=600)
+    except TimeoutError:
+        # 这里只能 kill 自己：pip 子进程没开独立会话，用 killpg 会连后端一起杀掉
+        with contextlib.suppress(Exception):
+            proc.kill()
+        await _append_log(run, db, "  ✗ pip install 超时（600 秒），已终止")
+        return False, "timeout"
+
+    text = out.decode("utf-8", errors="replace")
+    for line in text.strip().split("\n")[-25:]:
+        if line.strip():
+            await _append_log(run, db, "  " + line.strip())
+
+    if proc.returncode != 0:
+        await _append_log(run, db, f"  ✗ 依赖安装失败（exit={proc.returncode}）")
+        if snap.exists():
+            await _append_log(run, db, f"  恢复依赖：{PYTHON_BIN} -m pip install -r {snap}")
+        return False, text
+
+    await _append_log(run, db, "  ✓ 依赖安装完成")
+
+    # pip 遇到声明互斥时不报错，只挑一个能装上的组合装完。2026-11-03 的教训：
+    # 生产 aiobotocore 长期停在 2.5.0（钉死 botocore 1.29.x），与 boto3>=1.34
+    # 冲突已久，全程零告警，直到手工 pip check 才暴露。这里顺手对账，
+    # 冲突只警告不阻断 —— 与 scripts/upgrade.sh 的口径保持一致。
+    try:
+        chk = await asyncio.create_subprocess_exec(
+            PYTHON_BIN, "-m", "pip", "check",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        )
+        chk_out, _ = await asyncio.wait_for(chk.communicate(), timeout=120)
+        chk_text = chk_out.decode("utf-8", errors="replace").strip()
+        if "No broken requirements found" in chk_text:
+            await _append_log(run, db, "  ✓ 依赖自洽（pip check）")
+        else:
+            await _append_log(run, db, "  ⚠ 依赖存在冲突（不阻断升级，但这是版本漂移信号）：")
+            for line in chk_text.split("\n")[:8]:
+                if line.strip():
+                    await _append_log(run, db, "    " + line.strip())
+    except Exception as exc:
+        await _append_log(run, db, f"  ⚠ pip check 跳过：{exc}")
+
+    return True, text
+
+
+# ── 前端构建 ────────────────────────────────────────────────────────────────
+
+# build-frontends.sh 会重建/覆盖的产物目录。构建前备份、失败还原，
+# 避免「构建中途失败 → dist 半成品 → 后台白屏」这种更难收拾的局面。
+_FE_ARTIFACTS = (
+    "frontend/admin-web/dist",
+    "frontend/landing-web/dist",
+    "frontend/landing",
+)
+# 闭源前端（存在才构建），备份逻辑一样，但不参与变更判定
+_FE_ARTIFACTS_OPTIONAL = (
+    "frontend/portal-web/dist",
+    "frontend/developer-web/dist",
+)
+
+
+def _npm_bin() -> str | None:
+    """找 npm。后端由宝塔拉起，PATH 里含 /usr/bin；仍按常见位置兜底。"""
+    found = shutil.which("npm")
+    if found:
+        return found
+    for cand in (
+        "/usr/bin/npm",
+        "/usr/local/bin/npm",
+        "/www/server/nodejs/current/bin/npm",
+    ):
+        if Path(cand).exists():
+            return cand
+    return None
+
+
+async def _build_frontends(run, db, from_sha: str | None, to_sha: str | None) -> None:
+    """前端源码有变更时重建 dist。
+
+    为什么不能省：dist 是未跟踪的构建产物，git pull 不会更新它。
+    升级后页面还是旧的，用户会以为升级没生效。
+
+    失败只降级为警告：后端代码与迁移已经生效，不该因为前端构建失败
+    把整个升级判死（那会让「后端好的、前端没跟上」变成「整次回滚」）。
+    但会还原备份，避免留下半成品 dist 导致白屏。
+    """
+    if not from_sha or not to_sha:
+        await _append_log(run, db, "  ⚠ 缺少对比基准，跳过前端构建（如页面未更新请手动构建）")
+        return
+
+    code, out, _ = await _git("diff", "--name-only", from_sha, to_sha)
+    if code != 0:
+        await _append_log(run, db, "  ⚠ 无法比对前端变更，跳过构建")
+        return
+
+    changed = [f for f in out.split("\n") if f.startswith("frontend/")]
+    if not changed:
+        await _append_log(run, db, "  - frontend/ 无变更，跳过前端构建")
+        return
+
+    npm = _npm_bin()
+    if not npm:
+        await _append_log(run, db, "  ⚠ 未找到 npm，跳过前端构建")
+        await _append_log(run, db, "    请手动执行：bash scripts/build-frontends.sh")
+        return
+
+    backup_dir = Path(f"/tmp/cenkor-fe-bak-{_now_stamp()}")
+    backed: list[tuple[Path, Path]] = []
+    for rel in _FE_ARTIFACTS + _FE_ARTIFACTS_OPTIONAL:
+        src = ROOT / rel
+        if not src.is_dir():
+            continue
+        dst = backup_dir / rel.replace("/", "__")
+        try:
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            cp = await asyncio.create_subprocess_exec("cp", "-a", str(src), str(dst))
+            await cp.communicate()
+            if cp.returncode == 0:
+                backed.append((src, dst))
+        except Exception:
+            pass
+
+    await _append_log(
+        run, db,
+        f"▸ 前端有 {len(changed)} 个文件变更，重建 dist（预计 30~90 秒，请勿关闭页面）",
+    )
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "bash", "scripts/build-frontends.sh",
+            cwd=str(ROOT),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            env={**os.environ, "PATH": f"{Path(npm).parent}:{os.environ.get('PATH', '')}"},
+            # 独立会话，超时时才能用 killpg 连 npm 派生的子进程一起收掉
+            start_new_session=True,
+        )
+        out_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=900)
+        rc = proc.returncode
+        text = out_bytes.decode("utf-8", errors="replace")
+    except TimeoutError:
+        # 必须杀进程组：只 kill 父进程（bash）时，npm 与其子进程会留下继续吃 CPU，
+        # 用户重试就会两个构建同时改同一个 dist。
+        with contextlib.suppress(Exception):
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        rc, text = -1, "前端构建超时（900 秒），已终止"
+    except Exception as exc:
+        rc, text = -1, f"前端构建无法启动：{exc}"
+
+    for line in text.strip().split("\n")[-40:]:
+        if line.strip():
+            await _append_log(run, db, "  " + line.strip())
+
+    if rc == 0:
+        await _append_log(run, db, "  ✓ 前端构建完成")
+        shutil.rmtree(backup_dir, ignore_errors=True)
+        return
+
+    await _append_log(run, db, f"  ✗ 前端构建失败（exit={rc}），还原旧产物")
+    for src, dst in backed:
+        with contextlib.suppress(Exception):
+            shutil.rmtree(src, ignore_errors=True)
+            shutil.copytree(dst, src, symlinks=True)
+    shutil.rmtree(backup_dir, ignore_errors=True)
+    await _append_log(run, db, "    后端已升级完成，仅前端未更新；请手动执行 bash scripts/build-frontends.sh")
+
+
 # ── 对外接口 ────────────────────────────────────────────────────────────────
 
 async def current_status(db: AsyncSession) -> dict:
@@ -469,7 +682,21 @@ async def run_upgrade(db, user, source: str = "git", payload: dict | None = None
                     await _append_log(run, db, f"    {c['sha']} {c['date']} {c['message']}")
             else:
                 await _append_log(run, db, f"  fetch 失败：{msg}")
+            # 预演也把「要不要装依赖、要不要重建前端」算出来：
+            # 这两步耗时差一个量级（几秒 vs 一分多钟），提前知道才好安排停机窗口。
+            will_pip = will_fe = "未知（fetch 失败）"
+            if ok:
+                code, req_out, _ = await _git(
+                    "diff", "--name-only", "HEAD", "origin/main", "--", "backend/requirements.txt",
+                )
+                will_pip = "是" if (code == 0 and req_out.strip()) else "否"
+                code, fe_out, _ = await _git(
+                    "diff", "--name-only", "HEAD", "origin/main", "--", "frontend/",
+                )
+                will_fe = "是" if (code == 0 and fe_out.strip()) else "否"
             await _append_log(run, db, "  将执行：git pull --ff-only → alembic upgrade heads → 提示手动重启")
+            await _append_log(run, db, f"    依赖安装：{will_pip}（backend/requirements.txt 是否有变更）")
+            await _append_log(run, db, f"    前端重建：{will_fe}（frontend/ 是否有变更）")
             run.status = "success"
             await db.commit()
             return run
@@ -524,21 +751,42 @@ async def run_upgrade(db, user, source: str = "git", payload: dict | None = None
                     await _append_log(run, db, "  " + line.strip())
             await _append_log(run, db, "  ✓ 代码已更新")
 
-            # 6. alembic 迁移
+            # 6. 依赖：只在 requirements.txt 有变更时装
+            #
+            # 此处 HEAD 已是新版本，所以拿 from_sha 对 HEAD 比。
+            # 没变更就不碰依赖 —— 少一次网络往返，也少一次「本来好的环境被装坏」的机会。
+            req_changed = False
+            if from_sha:
+                code, req_out, _ = await _git(
+                    "diff", "--name-only", from_sha, "HEAD", "--", "backend/requirements.txt",
+                )
+                req_changed = code == 0 and bool(req_out.strip())
+            if req_changed:
+                pip_ok, _ = await _pip_install(run, db)
+                if not pip_ok:
+                    raise RuntimeError("依赖安装失败，请查看日志（已留依赖快照，可据此恢复）")
+            else:
+                await _append_log(run, db, "  - backend/requirements.txt 无变更，跳过 pip install")
+
+            # 7. alembic 迁移
             mig_ok, _ = await _alembic_upgrade(run, db)
             if not mig_ok:
                 raise RuntimeError("数据库迁移失败，请查看日志")
 
-            # 7. 读取新版本
+            # 8. 读取新版本
             to_version = await _git_current_version()
             to_sha = await _git_current_sha()
             run.to_version = to_version
+
+            # 9. 前端：dist 是未跟踪产物，git pull 不会更新它，必须自己重建
+            await _build_frontends(run, db, from_sha, to_sha)
+
             await _append_log(run, db, f"✓ 升级完成：{from_version} ({from_sha[:8] if from_sha else '?'}) → {to_version} ({to_sha[:8] if to_sha else '?'})")
 
-            # 8. 提示手动重启
+            # 10. 提示手动重启
             await _append_log(run, db, "")
             await _append_log(run, db, "════════════════════════════════════════")
-            await _append_log(run, db, "⚠ 代码和数据库已更新，请手动重启后端服务：")
+            await _append_log(run, db, "⚠ 升级已执行（代码 → 依赖 → 数据库 → 前端产物），请手动重启后端服务：")
             await _append_log(run, db, "  - 宝塔面板：重启 Python 项目 / Gunicorn")
             await _append_log(run, db, "  - systemd：systemctl restart cenkor-admin")
             await _append_log(run, db, "  - Docker：docker compose restart backend")

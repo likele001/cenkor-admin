@@ -482,7 +482,7 @@
     "remoteNewCommits": "{count} new commit(s) on remote:",
     "runUpgrade": "Run Upgrade",
     "flowTitle": "Process:",
-    "flowSteps": "backup DB → alembic migrate → restart prompt",
+    "flowSteps": "backup DB → deps (if changed) → alembic migrate → rebuild frontend (if changed) → restart prompt",
     "mustRestart": "You MUST restart the backend in aaPanel after upgrade!",
     "notesLabel": "Release notes (optional)",
     "notesPlaceholder": "Notes for this upgrade (optional)",

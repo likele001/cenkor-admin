@@ -674,8 +674,8 @@ backend/src/apps/                    # 外置应用目录，现仅剩 collect
 
 | 入口 | 命令/行为 | 备注 |
 |---|---|---|
-| 服务启动 | **不跑 alembic**（erp/crm/mes 跑 `schema.sql` bootstrap；cms/ai 只校验表存在） | `main.py` 里没有 `upgrade` 调用 |
-| 后台「系统 > 在线升级」 | `git pull --ff-only` → `alembic upgrade heads` → 提示重启 | `apps/system/upgrade_service.py` |
+| 服务启动 | **跑** `run_migrations_with_drift_guard()`：先全量图漂移检测，漂移时 `stamp`、正常时 `upgrade heads` | `main.py` 的 lifespan；失败只记 error 不阻断启动 |
+| 后台「系统 > 在线升级」 | `git pull --ff-only` → `pip install`（依赖有变更时）→ `alembic upgrade heads` → 前端重建（源码有变更时）→ 提示重启 | `apps/system/upgrade_service.py` |
 | CI | `alembic upgrade heads`（干净 PostgreSQL） | 只看公开链 |
 | 手工 | 见下 | 发版 / 排障 |
 
