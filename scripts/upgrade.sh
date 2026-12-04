@@ -6,6 +6,12 @@
 #   bash scripts/upgrade.sh --git                 # 从开源仓库 git pull
 #   bash scripts/upgrade.sh --tar <核心包.tar.gz>  # 用发版核心包覆盖
 #   bash scripts/upgrade.sh --url <下载地址>        # 先下载核心包再覆盖
+#   bash scripts/upgrade.sh --patch <增量包.tar.gz>  # 版本差量升级（推荐日常小版本）
+#
+# 增量包相关：
+#   --dry-run       配合 --patch，只做版本/哈希校验，不改动任何文件
+#   --allow-git     配合 --patch，允许在 git 工作区应用增量包（会弄脏工作区，
+#                   之后 --git 的 ff-only pull 会失败；git 部署优先用 --git）
 #
 # 可选参数：
 #   --skip-backup   跳过数据库备份（不建议）
@@ -25,20 +31,23 @@ die()  { echo -e "${RED}✗${NC} $1" >&2; exit 1; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-MODE=""; TAR=""; URL=""; SKIP_BACKUP=false; PYBIN=""
+MODE=""; TAR=""; URL=""; PATCH=""; DRY_RUN=false; ALLOW_GIT=false; SKIP_BACKUP=false; PYBIN=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --git) MODE="git" ;;
     --tar) MODE="tar"; TAR="${2:-}"; shift ;;
     --url) MODE="url"; URL="${2:-}"; shift ;;
+    --patch) MODE="patch"; PATCH="${2:-}"; shift ;;
+    --dry-run) DRY_RUN=true ;;
+    --allow-git) ALLOW_GIT=true ;;
     --skip-backup) SKIP_BACKUP=true ;;
     --python) PYBIN="${2:-}"; shift ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     *) die "未知参数：$1（用 --help 查看用法）" ;;
   esac
   shift
 done
-[ -n "$MODE" ] || die "必须指定升级方式：--git / --tar <file> / --url <url>"
+[ -n "$MODE" ] || die "必须指定升级方式：--git / --tar <file> / --url <url> / --patch <file>"
 
 ENV_FILE=".env.prod"; [ -f "$ENV_FILE" ] || ENV_FILE=".env"
 env_val() { [ -f "$ENV_FILE" ] && grep -E "^${1}=" "$ENV_FILE" | head -1 | cut -d= -f2- | sed 's/\r$//' || true; }
@@ -50,6 +59,16 @@ if [ -z "$PYBIN" ]; then
 fi
 [ -n "$PYBIN" ] || die "未找到可用的 python3，请用 --python 指定"
 info "使用 Python：$PYBIN"
+
+# 增量包：交给 apply-patch.sh（内部有独立的版本/哈希校验、备份与自动回滚）
+if [ "$MODE" = "patch" ]; then
+  [ -n "$PATCH" ] || die "请指定增量包：--patch <file>"
+  PATCH_ARGS=("$PATCH" "--python" "$PYBIN")
+  [ "$DRY_RUN" = true ] && PATCH_ARGS+=("--dry-run")
+  [ "$ALLOW_GIT" = true ] && PATCH_ARGS+=("--allow-git")
+  [ "$SKIP_BACKUP" = true ] && PATCH_ARGS+=("--skip-backup")
+  exec bash "$ROOT/scripts/apply-patch.sh" "${PATCH_ARGS[@]}"
+fi
 
 BACKUP_DIR="${BACKUP_DIR:-/www/backup/cenkor-admin}"
 STAMP="$(date +%Y%m%d_%H%M%S)"
@@ -79,7 +98,7 @@ fi
 if [ "$MODE" = "git" ]; then
   [ -d .git ] || die "当前目录不是 git 仓库，无法 --git 升级"
   if ! git diff --quiet || ! git diff --cached --quiet; then
-    warn "工作区有未提交改动，git pull 可能冲突；建议先提交或改用 --tar"
+    die "工作区有未提交改动，--git 的 ff-only pull 会失败。请先提交/还原改动，或改用全量包（--tar/--url）。"
   fi
   info "git fetch + pull（fast-forward）…"
   git fetch --all --tags

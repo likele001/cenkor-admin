@@ -47,6 +47,45 @@ bash scripts/upgrade.sh --git
 
 常用参数：`--skip-backup`（跳过备份）、`--python <路径>`（指定 venv python）。
 
+### B-3. 增量包升级（推荐日常小版本）
+
+全量核心包每次约 4~5MB，且会覆盖整棵源码树；日常小版本建议用**增量包**，只带两个版本之间有变化的文件。
+
+**发版方生成**（在 `to` 版本的工作区执行，前端有改动需先构建 `admin-web/dist`）：
+
+```bash
+git checkout v0.7.2
+bash scripts/package-patch.sh v0.7.1 v0.7.2
+# 产物：release/cenkor-admin-patch-0.7.1-to-0.7.2-<date>.tar.gz
+```
+
+包内含：`manifest.json`（版本、逐文件 sha256、删除清单、依赖/前端/新增环境变量）、`files/`（仅变更文件与新增迁移）、
+`delete.txt`、`PATCH.md`；前端有改动时以 `dist.tar.gz` 整包交付，应用端整目录替换，避免 hash 资源残留。
+
+发版流水线（`.github/workflows/release.yml`）在存在上一版 tag 时会自动生成增量包并随 Release 一起上传；首次发版或没有上一版 tag 时只发全量包。
+
+**部署方应用**：
+
+```bash
+bash scripts/upgrade.sh --patch /path/to/cenkor-admin-patch-0.7.1-to-0.7.2-<date>.tar.gz
+bash scripts/upgrade.sh --patch <包> --dry-run     # 只校验版本与哈希
+bash scripts/upgrade.sh --patch <包> --allow-git   # 仅限确需在 git 工作区打补丁（会弄脏工作区）
+```
+
+应用流程：**校验当前版本 == from（不匹配直接拒绝）→ 校验文件哈希 → 备份数据库/代码快照/环境变量
+→ 覆盖变更 → 执行删除清单 → 追加新增 `.env` 键（只补缺失、不覆盖已有值）→ 按需 pip → alembic
+→ 重启 → 健康检查**；任一步失败自动还原代码、`dist` 与 `.env`，并提示数据库回滚命令。
+
+健康检查会比对 `/api/health` 返回的 `version` 必须等于目标版本；宝塔托管的项目
+`restart-backend-host.sh` 会主动拒跑，脚本此时**不回滚**（文件与迁移已生效），
+而是提示到面板「Python 项目 → 重启」后再验证。
+
+约定：
+
+- **必须逐版应用**：`0.7.1 → 0.7.2 → 0.7.3`，不能跳版；跨多版请用全量核心包。
+- 不触碰 `.env`、`uploads`、`logs`、`var/`、用户自定义主题，也不含未跟踪文件。
+- 全量核心包保留作为首次安装与回滚兜底。
+
 ### B-2. 后台面板在线升级（仅 git 部署可用）
 
 管理后台「系统 → 在线升级」是上面 git 路径的图形化入口，顺序更完整：

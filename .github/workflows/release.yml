@@ -5,6 +5,7 @@ name: Release
 #      任何一项不过就地中止，一个镜像都不推、一个 Release 都不建
 #   1) 校验 tag 与 VERSION 文件一致（单一来源纪律）
 #   2) 打包核心包 → 上传到 GitHub Release
+#   2.5) 存在上一版 tag 时，同时生成增量包（patch）→ 一并上传
 #   3) 多架构镜像（amd64/arm64）推送到 ghcr.io
 #   4) 创建 GitHub Release
 # 手动发版见 docs/upgrade.md。
@@ -104,7 +105,10 @@ jobs:
     runs-on: ubuntu-latest
     needs: meta
     steps:
+      # 增量包要拿上一版 tag 做 diff，必须带完整历史与 tag
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -114,6 +118,25 @@ jobs:
       - name: 打包核心包
         run: |
           bash scripts/package-core.sh
+          ls -lh release/
+
+      - name: 生成增量包（存在上一版 tag 时）
+        run: |
+          set -euo pipefail
+          CUR_VER="$(tr -d ' \r\n' < backend/src/cenkor_admin/VERSION)"
+          PREV_TAG="$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)"
+          if [ -z "$PREV_TAG" ]; then
+            echo "::notice::没有上一版 tag，跳过增量包"
+            exit 0
+          fi
+          PREV_VER="$(git show "${PREV_TAG}:backend/src/cenkor_admin/VERSION" 2>/dev/null | tr -d ' \r\n' || true)"
+          if [ -z "$PREV_VER" ] || [ "$PREV_VER" = "$CUR_VER" ]; then
+            echo "::notice::上一版 ${PREV_TAG} 版本为 ${PREV_VER:-未知}，跳过增量包"
+            exit 0
+          fi
+          echo "生成增量包：${PREV_TAG} (${PREV_VER}) → ${GITHUB_REF_NAME} (${CUR_VER})"
+          # package-core.sh 已构建前端 dist，package-patch.sh 直接复用
+          bash scripts/package-patch.sh "$PREV_TAG" "$GITHUB_REF_NAME"
           ls -lh release/
 
       - name: 上传核心包产物
@@ -182,7 +205,8 @@ jobs:
             [ -n "$JSON_NOTES" ] && { echo "${JSON_NOTES}"; echo ""; }
             echo "### 升级方式"
             echo "- Docker：docker pull ${REGISTRY}/${IMAGE_PREFIX}-backend:${VER}（详见 docs/upgrade.md）"
-            echo "- 裸机：bash scripts/upgrade.sh --url <下方核心包附件地址>"
+            echo "- 裸机（全量）：bash scripts/upgrade.sh --url <下方核心包附件地址>"
+            echo "- 裸机（增量）：bash scripts/upgrade.sh --patch <下方 patch 增量包附件地址>（附件中存在 patch 包时）"
             echo ""
             echo "升级文档：docs/upgrade.md"
             echo "EOF"

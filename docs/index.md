@@ -95,6 +95,8 @@ Cenkor Admin 文档目录。按用途选择。
 | `scripts/build-frontends.sh` | 构建全部前端 dist | [deploy.md](deploy.md) |
 | `scripts/gen-app.py` | **CRUD 代码生成器**（spec YAML → App：后端 + 前端插件 + 迁移） | [dev_guide.md](dev_guide.md) |
 | `scripts/package-core.sh` | 打核心平台包 | [packaging.md](packaging.md) |
+| `scripts/package-patch.sh` | 打增量包（`<from-ref> <to-ref>` 版本差量，发版流水线自动生成） | [upgrade.md](upgrade.md) |
+| `scripts/apply-patch.sh` | 应用增量包（`upgrade.sh --patch` 转调，校验→备份→覆盖→迁移→重启） | [upgrade.md](upgrade.md) |
 | `scripts/package-app.sh` | 打单个应用包 | [apps/development_guide.md](apps/development_guide.md) |
 | `scripts/gen-secrets.sh` | 生成 `.env.prod`（Docker 部署用） | [packaging.md](packaging.md) |
 | `scripts/gen-panel-env.sh` | 生成 `backend/.env`（宿主机 + 宝塔用，随机密码 + 面板命令） | [baota_static_deploy.md](baota_static_deploy.md) |
