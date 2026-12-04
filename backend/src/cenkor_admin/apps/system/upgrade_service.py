@@ -5,7 +5,7 @@
   2. 执行升级：git pull --ff-only origin main
        → pip install（requirements.txt 有变更时）
        → alembic upgrade heads
-       → 前端重建 dist（frontend/ 有变更时）
+       → 前端重建 dist（frontend/ 或 docs/ 有变更时）
        → 提示用户手动重启
   3. 不自动重启后端（部署方式各异：宝塔/systemd/docker/supervisor，重启命令不同）
   4. 回滚：git reset --hard <旧commit> → 提示用户手动重启
@@ -455,9 +455,15 @@ async def _build_frontends(run, db, from_sha: str | None, to_sha: str | None) ->
         await _append_log(run, db, "  ⚠ 无法比对前端变更，跳过构建")
         return
 
-    changed = [f for f in out.split("\n") if f.startswith("frontend/")]
+    changed = [
+        f for f in out.split("\n")
+        # docs/ 也要算进来：landing-web 的 build 先跑 docs:sync
+        # （copy-docs.mjs + gen-llms-txt.mjs），把 docs/ 生成到 public/docs-content。
+        # 漏了它，改了文档也不会出现在线上文档中心。
+        if f.startswith("frontend/") or f.startswith("docs/")
+    ]
     if not changed:
-        await _append_log(run, db, "  - frontend/ 无变更，跳过前端构建")
+        await _append_log(run, db, "  - frontend/ 与 docs/ 均无变更，跳过前端构建")
         return
 
     npm = _npm_bin()
@@ -484,7 +490,8 @@ async def _build_frontends(run, db, from_sha: str | None, to_sha: str | None) ->
 
     await _append_log(
         run, db,
-        f"▸ 前端有 {len(changed)} 个文件变更，重建 dist（预计 30~90 秒，请勿关闭页面）",
+        f"▸ 前端产物需重建（frontend/ 与 docs/ 共 {len(changed)} 处变更，"
+        "预计 30~90 秒；若依赖未装过会更久，请勿关闭页面）",
     )
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -691,7 +698,7 @@ async def run_upgrade(db, user, source: str = "git", payload: dict | None = None
                 )
                 will_pip = "是" if (code == 0 and req_out.strip()) else "否"
                 code, fe_out, _ = await _git(
-                    "diff", "--name-only", "HEAD", "origin/main", "--", "frontend/",
+                    "diff", "--name-only", "HEAD", "origin/main", "--", "frontend/", "docs/",
                 )
                 will_fe = "是" if (code == 0 and fe_out.strip()) else "否"
             await _append_log(run, db, "  将执行：git pull --ff-only → alembic upgrade heads → 提示手动重启")

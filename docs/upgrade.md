@@ -56,7 +56,7 @@ git fetch
   → git pull --ff-only
   → pip install -r requirements.txt     （仅当 requirements.txt 有变更）
   → alembic upgrade heads
-  → 重建前端 dist                        （仅当 frontend/ 有变更）
+  → 重建前端 dist                        （仅当 frontend/ 或 docs/ 有变更）
   → 提示手动重启后端
 ```
 
@@ -74,6 +74,9 @@ git fetch
 > 为什么前端要单独重建：`dist` 是未跟踪的构建产物，`git pull` 根本不会动它。
 > 少了这一步，升级后页面还是旧的 —— v0.7.1 改了升级页本身，就是这个坑。
 > 同理，少了装依赖那步，新版本一旦引入新库，重启即 `ImportError`。
+>
+> 判定范围包含 `docs/`：landing-web 的 build 会先跑 `docs:sync` 把 `docs/` 生成到
+> `public/docs-content/` 并重生成 `llms.txt`，漏掉它，改了文档线上文档中心不会变。
 
 实现：`backend/src/cenkor_admin/apps/system/upgrade_service.py`。
 
