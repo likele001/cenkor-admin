@@ -32,7 +32,7 @@
     "@tiptap/vue-3": "^3.35.0",
     "axios": "^1.21.1",
     "codemirror": "^6.0.2",
-    "dompurify": "^3.4.18",
+    "dompurify": "^3.5.0",
     "echarts": "^6.1.0",
     "marked": "^18.2.1",
     "pinia": "^2.1.7",
