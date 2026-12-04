@@ -589,3 +589,8 @@ def render_page(
 def page_html(page_key: str, title: str, blocks: list[dict]) -> str:
     """兼容旧调用（builder/public_router 早期版本）。"""
     return render_page({"key": page_key, "title": title, "schema": blocks})
+
+
+def blocks_css() -> str:
+    """首页区块样式（复用落地页 CSS，保持两边视觉一致）。"""
+    return _CSS

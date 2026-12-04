@@ -183,6 +183,7 @@ _PERM_RULES: tuple[tuple[str, str | None, str | None], ...] = (
     ("/seo", "cms:site:read", "cms:site:write"),
     ("/delivery", "cms:site:read", "cms:site:write"),
     ("/ab", "cms:site:read", "cms:site:write"),
+    ("/home-blocks", "cms:site:read", "cms:site:write"),
     ("/site-config", "cms:site:read", "cms:site:write"),
     ("/templates", "cms:site:read", "cms:site:write"),
     # 站点会员：读会员资料/统计用站点读权限，改资料/积分/等级用站点写权限

@@ -61,12 +61,14 @@ LAYOUT = """<!DOCTYPE html>
 <title>{% block title %}{{ page.full_title }}{% endblock %}</title>
 <meta name="description" content="{{ page.description }}">
 <link rel="canonical" href="{{ page.canonical }}">
+<link rel="alternate" type="application/rss+xml" title="{{ page.og.site_name }}" href="{{ base_url }}/rss.xml">
 {% include "partials/meta.html" %}
 {% if page.pagination and page.pagination.prev_url %}<link rel="prev" href="{{ page.pagination.prev_url }}">
 {% endif %}{% if page.pagination and page.pagination.next_url %}<link rel="next" href="{{ page.pagination.next_url }}">
 {% endif %}{% block head %}{% endblock %}
 <style>{{ theme_css|safe }}</style>
 <style>:root{--brand:{{ theme.brand_color }};--paper:{{ theme.paper_color }};--maxw:{{ theme.content_width }}px}</style>
+{% if is_home and page.home_blocks_css %}<style>{{ page.home_blocks_css|safe }}</style>{% endif %}
 </head>
 <body>
 {% include "partials/header.html" %}
@@ -105,12 +107,16 @@ HEADER = """<header class="site-header">
     <a class="brand" href="{{ url('home') }}">
       <span class="brand-mark"></span>{{ (site['brand.name'] or site.name or 'Cenkor') }}
     </a>
+    <input type="checkbox" id="nav-toggle" class="nav-toggle">
+    <label for="nav-toggle" class="nav-burger" aria-label="菜单">☰</label>
     <nav class="nav">
       {% for item in nav('main') %}
       <a href="{{ item.url }}" target="{{ item.target }}">{{ item.label }}</a>
       {% endfor %}
       <a href="{{ url('search') }}">搜索</a>
+      <a href="/login">登录</a>
       <a href="/account">会员中心</a>
+      {% if languages|length > 1 %}<span class="langs">{% for l in languages %}<a href="?lang={{ l.code }}">{{ l.name }}</a>{% endfor %}</span>{% endif %}
     </nav>
   </div>
 </header>
@@ -279,7 +285,9 @@ main.container { padding-top: 40px; padding-bottom: 64px; }
 
 LIST = """{% extends "layout.html" %}
 {% block content %}
+{% include "partials/blocks.html" %}
 <section class="section">
+  {% if page.kind == 'home' and page.home_blocks_html %}<h2 class="section-title">最新内容</h2>{% endif %}
   {% if page.title and page.kind != 'home' %}<h1 class="section-title">{{ page.title }}</h1>{% endif %}
   {% if page.description %}<p class="section-desc">{{ page.description }}</p>{% endif %}
   <div class="cards">
@@ -306,6 +314,14 @@ DETAIL = """{% extends "layout.html" %}
     </div>
   </header>
   {% if item.cover %}<img class="post-cover" src="{{ item.cover|asset_url }}" alt="{{ item.title }}">{% endif %}
+  {% if item.toc and item.toc|length >= 3 %}
+  <nav class="toc">
+    <strong>目录</strong>
+    <ul>
+      {% for h in item.toc %}<li class="toc-l{{ h.level }}"><a href="#{{ h.id }}">{{ h.text }}</a></li>{% endfor %}
+    </ul>
+  </nav>
+  {% endif %}
   <div class="post-body">{{ item.body_html|safe }}</div>
   {% if item.tags %}<div class="chips">{% for t in item.tags %}<span class="chip">{{ t }}</span>{% endfor %}</div>{% endif %}
 </article>
@@ -358,6 +374,33 @@ NOT_FOUND = """<!DOCTYPE html>
 </html>"""
 
 
+EXTRA_CSS = """
+/* P1: mobile menu + dark mode + toc */
+.nav-toggle{display:none}
+.nav-burger{display:none}
+.toc{background:var(--surface,#f8fafc);border:1px solid var(--line,#e5e7eb);border-radius:10px;padding:14px 18px;margin:0 0 20px}
+.toc ul{list-style:none;margin:8px 0 0;padding:0}
+.toc li{margin:4px 0}
+.toc-l3{padding-left:16px;font-size:14px}
+@media (max-width:720px){
+  .header-inner{flex-wrap:wrap}
+  .nav-burger{display:block;margin-left:auto;cursor:pointer;font-size:22px;line-height:1}
+  .nav{display:none;width:100%;flex-direction:column;align-items:flex-start;gap:10px;padding:10px 0}
+  .nav-toggle:checked ~ .nav{display:flex}
+}
+@media (prefers-color-scheme:dark){
+  html{color-scheme:dark}
+  body{background:#0f1115;color:#e5e7eb}
+  .site-header,.site-footer{background:#151922;border-color:#262b36}
+  .card,.side-block{background:#171a21;border-color:#262b36}
+  .muted,.section-desc,.card-desc{color:#9ca3af}
+  a{color:#93c5fd}
+  .post-body{color:#e5e7eb}
+  .toc{background:#171a21;border-color:#262b36}
+}
+"""
+
+
 FILES: dict[str, str] = {
     "theme.json": MANIFEST_JSON,
     "layout.html": LAYOUT,
@@ -368,5 +411,5 @@ FILES: dict[str, str] = {
     "partials/header.html": HEADER,
     "partials/footer.html": FOOTER,
     "partials/card.html": CARD,
-    "assets/style.css": STYLE,
+    "assets/style.css": STYLE + EXTRA_CSS,
 }

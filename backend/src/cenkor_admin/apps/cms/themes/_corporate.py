@@ -63,10 +63,12 @@ LAYOUT = """<!DOCTYPE html>
 <title>{% block title %}{{ page.full_title }}{% endblock %}</title>
 <meta name="description" content="{{ page.description }}">
 <link rel="canonical" href="{{ page.canonical }}">
+<link rel="alternate" type="application/rss+xml" title="{{ page.og.site_name }}" href="{{ base_url }}/rss.xml">
 {% include "partials/meta.html" %}
 {% block head %}{% endblock %}
 <style>{{ theme_css|safe }}</style>
 <style>:root{--brand:{{ theme.brand_color }};--accent:{{ theme.accent_color }}}</style>
+{% if is_home and page.home_blocks_css %}<style>{{ page.home_blocks_css|safe }}</style>{% endif %}
 </head>
 <body>
 {% include "partials/header.html" %}
@@ -82,6 +84,8 @@ LAYOUT = """<!DOCTYPE html>
 HEADER = """<header class="site-header">
   <div class="header-inner">
     <a class="brand" href="{{ url('home') }}">{{ (site['brand.name'] or site.name or 'Cenkor') }}</a>
+    <input type="checkbox" id="nav-toggle" class="nav-toggle">
+    <label for="nav-toggle" class="nav-burger" aria-label="菜单">☰</label>
     <nav class="nav">
       {% for item in nav('main') %}
       <a href="{{ item.url }}" target="{{ item.target }}">{{ item.label }}</a>
@@ -90,6 +94,7 @@ HEADER = """<header class="site-header">
     <div class="header-actions">
       <a class="nav-search" href="{{ url('search') }}" aria-label="搜索">搜索</a>
       <a class="nav-search" href="/account">会员中心</a>
+      {% if languages|length > 1 %}<span class="langs">{% for l in languages %}<a href="?lang={{ l.code }}">{{ l.name }}</a>{% endfor %}</span>{% endif %}
       {% if theme.hero_cta_text %}
       <a class="btn btn-accent" href="{{ theme.hero_cta_url or '/contact/' }}">{{ theme.hero_cta_text }}</a>
       {% endif %}
@@ -107,7 +112,7 @@ FOOTER = """<footer class="site-footer">
     <div class="footer-col">
       <h4>快速导航</h4>
       <ul>
-        {% for item in nav('main') %}<li><a href="{{ item.url }}">{{ item.label }}</a></li>{% endfor %}
+        {% for item in nav('footer') %}<li><a href="{{ item.url }}">{{ item.label }}</a></li>{% endfor %}
         <li><a href="{{ base_url }}/sitemap.xml">站点地图</a></li>
       </ul>
     </div>
@@ -161,7 +166,9 @@ LIST = """{% extends "layout.html" %}
 {% endif %}
 {% endblock %}
 {% block content %}
+{% include "partials/blocks.html" %}
 <section class="section">
+  {% if page.kind == 'home' and page.home_blocks_html %}<h2 class="section-title">最新内容</h2>{% endif %}
   {% if page.title and page.kind != 'home' %}<h1 class="section-title">{{ page.title }}</h1>{% endif %}
   {% if page.description %}<p class="section-desc">{{ page.description }}</p>{% endif %}
   <div class="cards">
@@ -184,6 +191,14 @@ PAGE = """{% extends "layout.html" %}
     {% if item.published_at %}<div class="post-meta"><time datetime="{{ item.published_at }}">{{ item.published_at|date }}</time></div>{% endif %}
   </header>
   {% if item.cover %}<img class="post-cover" src="{{ item.cover|asset_url }}" alt="{{ item.title }}">{% endif %}
+  {% if item.toc and item.toc|length >= 3 %}
+  <nav class="toc">
+    <strong>目录</strong>
+    <ul>
+      {% for h in item.toc %}<li class="toc-l{{ h.level }}"><a href="#{{ h.id }}">{{ h.text }}</a></li>{% endfor %}
+    </ul>
+  </nav>
+  {% endif %}
   <div class="post-body">{{ item.body_html|safe }}</div>
 </article>
 {% endblock %}
@@ -466,6 +481,33 @@ NOT_FOUND = """<!DOCTYPE html>
 </html>"""
 
 
+EXTRA_CSS = """
+/* P1: mobile menu + dark mode + toc */
+.nav-toggle{display:none}
+.nav-burger{display:none}
+.toc{background:var(--surface,#f8fafc);border:1px solid var(--line,#e5e7eb);border-radius:10px;padding:14px 18px;margin:0 0 20px}
+.toc ul{list-style:none;margin:8px 0 0;padding:0}
+.toc li{margin:4px 0}
+.toc-l3{padding-left:16px;font-size:14px}
+@media (max-width:720px){
+  .header-inner{flex-wrap:wrap}
+  .nav-burger{display:block;margin-left:auto;cursor:pointer;font-size:22px;line-height:1}
+  .nav{display:none;width:100%;flex-direction:column;align-items:flex-start;gap:10px;padding:10px 0}
+  .nav-toggle:checked ~ .nav{display:flex}
+}
+@media (prefers-color-scheme:dark){
+  html{color-scheme:dark}
+  body{background:#0f1115;color:#e5e7eb}
+  .site-header,.site-footer{background:#151922;border-color:#262b36}
+  .card,.side-block{background:#171a21;border-color:#262b36}
+  .muted,.section-desc,.card-desc{color:#9ca3af}
+  a{color:#93c5fd}
+  .post-body{color:#e5e7eb}
+  .toc{background:#171a21;border-color:#262b36}
+}
+"""
+
+
 FILES: dict[str, str] = {
     "theme.json": MANIFEST_JSON,
     "layout.html": LAYOUT,
@@ -478,5 +520,5 @@ FILES: dict[str, str] = {
     "partials/card.html": CARD,
     "widgets/stats.html": WIDGET_STATS_HTML,
     "widgets/stats.js": WIDGET_STATS_JS,
-    "assets/style.css": STYLE,
+    "assets/style.css": STYLE + EXTRA_CSS,
 }

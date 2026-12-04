@@ -13,9 +13,11 @@ from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import Text, cast, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cenkor_admin.apps.builder import renderer as builder_renderer
 from cenkor_admin.apps.cms import (
     ab_service,
     csp,
+    home_blocks,
     models,
     permalink,
     search_logs,
@@ -28,6 +30,7 @@ from cenkor_admin.apps.cms.template_context import (
     build_pagination,
     page_url,
 )
+from cenkor_admin.apps.cms.toc import build_toc
 from cenkor_admin.core.compat import order_nulls_last
 from cenkor_admin.core.db import AsyncSessionLocal, get_db
 from cenkor_admin.core.storage import s3
@@ -1104,6 +1107,7 @@ async def _render_page_html(
 
     content = item.get("content") or {}
     body_html = str(content.get("text") or content.get("html") or "")
+    body_html, toc = build_toc(body_html)
 
     raw_title = str(item.get("title") or item.get("name") or "")
     desc = _page_description(item) or site_desc or ""
@@ -1143,6 +1147,22 @@ async def _render_page_html(
     keywords_text = ", ".join(str(k).strip() for k in kw if str(k).strip())
     # 提前闭合 </script> 会截断页面
     ld_json = _json.dumps(ld, ensure_ascii=False).replace("</", "<\\/")
+    # 面包屑：首页 → 栏目（有则加） → 当前页
+    crumbs = [{"@type": "ListItem", "position": 1, "name": site_name, "item": f"{base}/"}]
+    cat = item.get("category")
+    if isinstance(cat, dict) and cat.get("name"):
+        crumbs.append({
+            "@type": "ListItem", "position": 2, "name": str(cat.get("name")),
+            "item": _abs_url(base, str(cat.get("url") or "")),
+        })
+    crumbs.append({
+        "@type": "ListItem", "position": len(crumbs) + 1,
+        "name": raw_title, "item": canonical,
+    })
+    ld_crumb = _json.dumps(
+        {"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": crumbs},
+        ensure_ascii=False,
+    ).replace("</", "<\\/")
 
     # og:image 兼容 seo.og_image 与正文封面两种来源
     og_image = _abs_url(base, (item.get("seo") or {}).get("og_image") or content.get("cover_image"))
@@ -1172,6 +1192,7 @@ async def _render_page_html(
             "video": og_video,
         },
         "json_ld": ld_json,
+        "json_ld_breadcrumb": ld_crumb,
         "keywords": keywords_text,
         "published_at": pub_iso,
         "published_text": pub_text,
@@ -1181,6 +1202,7 @@ async def _render_page_html(
             **{k: v for k, v in item.items() if k not in ("content", "custom_fields")},
             "title": raw_title,
             "body_html": body_html,
+            "toc": toc,
             "cover": og_image,
             "excerpt": desc,
             "tags": item.get("tags") or [],
@@ -2138,6 +2160,23 @@ async def render_home(
     # full_title 直接用站点名，否则默认会拼成「辰科 · 辰科」。
     model["kind"] = "home"
     model["full_title"] = site_name
+    import json as _json
+    model["json_ld"] = _json.dumps(
+        {
+            "@context": "https://schema.org",
+            "@type": "Organization",
+            "name": site_name,
+            "url": f"{base}/",
+            "description": site_desc,
+        },
+        ensure_ascii=False,
+    ).replace("</", "<\\/")
+    blocks = await home_blocks.load(db, site_id)
+    if blocks:
+        model["home_blocks_html"] = builder_renderer.render_blocks(
+            blocks, {"site_name": site_name}
+        )
+        model["home_blocks_css"] = builder_renderer.blocks_css()
     return csp.html_response(
         await render_page(model, site_id=site_id, base=base),
         headers={"Cache-Control": "public, max-age=120"},
@@ -2540,6 +2579,74 @@ async def robots_txt(request: Request) -> Response:
         "",
     ]
     return Response("\n".join(lines), media_type="text/plain; charset=utf-8")
+
+
+
+
+@router.get("/rss.xml", include_in_schema=False)
+async def rss_xml(request: Request, db: AsyncSession = Depends(get_db)):
+    """站点 RSS 2.0：最新 20 条已发布内容。"""
+    from email.utils import format_datetime
+    from xml.sax.saxutils import escape
+
+    base = str(request.base_url).rstrip("/")
+    site_id, site_name, site_desc = await _resolve_site(db, request)
+    conds: list[Any] = [
+        models.Entry.site_id == site_id,
+        models.Entry.status == "published",
+        models.Entry.deleted_at.is_(None),
+        or_(models.Entry.expire_at.is_(None), models.Entry.expire_at > datetime.now(tz=UTC)),
+    ]
+    rows = (
+        (
+            await db.execute(
+                select(models.Entry)
+                .where(*conds)
+                .order_by(
+                    models.Entry.sort.asc(),
+                    models.Entry.published_at.desc().nullslast(),
+                    models.Entry.id.desc(),
+                )
+                .limit(20)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    items = await _entry_cards(db, rows, base, await _type_key_map(db))
+
+    def _pub(value: Any) -> str:
+        try:
+            dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            return format_datetime(dt)
+        except Exception:
+            return ""
+
+    parts = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<rss version="2.0"><channel>',
+        f"<title>{escape(site_name)}</title>",
+        f"<link>{escape(base)}/</link>",
+        f"<description>{escape(site_desc)}</description>",
+    ]
+    for it in items:
+        parts.append("<item>")
+        parts.append(f"<title>{escape(str(it.get('title') or ''))}</title>")
+        parts.append(f"<link>{escape(str(it.get('url') or base))}</link>")
+        parts.append(f"<guid>{escape(str(it.get('url') or base))}</guid>")
+        desc_text = str(it.get("excerpt") or "")
+        if desc_text:
+            parts.append(f"<description>{escape(desc_text)}</description>")
+        pub = _pub(it.get("published_at"))
+        if pub:
+            parts.append(f"<pubDate>{pub}</pubDate>")
+        parts.append("</item>")
+    parts.append("</channel></rss>")
+    return Response(
+        "".join(parts),
+        media_type="application/rss+xml; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=300"},
+    )
 
 
 @router.get("/sitemap.xml", include_in_schema=False)

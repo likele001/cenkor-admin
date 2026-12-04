@@ -127,12 +127,16 @@ def _layout(
     if member:
         # 退出用表单，避免 GET 产生副作用
         nav_right = (
+            '<a href="/">首页</a><a href="/search/">搜索</a>'
             '<a href="/account">会员中心</a>'
             '<form method="post" action="/api/v1/member/page/logout" class="inline">'
             '<button class="btn small ghost" type="submit">退出登录</button></form>'
         )
     else:
-        nav_right = '<a href="/login">登录</a><a href="/register">注册</a>'
+        nav_right = (
+            '<a href="/">首页</a><a href="/search/">搜索</a>'
+            '<a href="/login">登录</a><a href="/register">注册</a>'
+        )
     flash = ""
     if flash_ok:
         flash = f'<div class="flash ok">{_h(flash_ok)}</div>'

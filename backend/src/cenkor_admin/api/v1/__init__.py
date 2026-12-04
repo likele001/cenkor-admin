@@ -18,6 +18,7 @@ from cenkor_admin.apps.auth.router import router as auth_router
 from cenkor_admin.apps.auth.schemas import UserBrief
 from cenkor_admin.apps.cms.ai.router import router as cms_ai_router
 from cenkor_admin.apps.cms.content_engine_router import router as content_engine_router
+from cenkor_admin.apps.cms.home_blocks_router import router as cms_home_blocks_router
 from cenkor_admin.apps.cms.mcp.router import router as cms_mcp_router
 from cenkor_admin.apps.cms.product_ai_router import router as cms_product_ai_router
 from cenkor_admin.apps.cms.public_router import router as cms_public_router
@@ -134,6 +135,11 @@ api_v1_router.include_router(
 # 旧 CMS 路由（优先注册，避免被 V2 覆盖）
 api_v1_router.include_router(
     cms_router, prefix="/cms", tags=["cms"],
+    dependencies=[Depends(get_current_user), Depends(cms_permission_guard)],
+)
+# 首页区块装修
+api_v1_router.include_router(
+    cms_home_blocks_router, prefix="/cms", tags=["cms-home-blocks"],
     dependencies=[Depends(get_current_user), Depends(cms_permission_guard)],
 )
 # CMS AI 能力（对话式建模 / AI 起草 / 翻译 / SEO / 语义检索）

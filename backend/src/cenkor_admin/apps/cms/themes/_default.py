@@ -59,6 +59,7 @@ LAYOUT = """<!DOCTYPE html>
 <title>{% block title %}{{ page.full_title }}{% endblock %}</title>
 <meta name="description" content="{{ page.description }}">
 <link rel="canonical" href="{{ page.canonical }}">
+<link rel="alternate" type="application/rss+xml" title="{{ page.og.site_name }}" href="{{ base_url }}/rss.xml">
 {% include "partials/meta.html" %}
 {% if page.pagination and page.pagination.prev_url %}<link rel="prev" href="{{ page.pagination.prev_url }}">
 {% endif %}{% if page.pagination and page.pagination.next_url %}<link rel="next" href="{{ page.pagination.next_url }}">
@@ -67,6 +68,7 @@ LAYOUT = """<!DOCTYPE html>
 {# 主题设置靠覆盖 CSS 变量生效 —— 样式表是纯 CSS 不经过 Jinja，
    这样作者不用在每个色值上写一遍 if #}
 <style>:root{--brand:{{ theme.brand_color }};--maxw:{{ theme.content_width }}px;--radius:{{ theme.radius }}px}</style>
+{% if is_home and page.home_blocks_css %}<style>{{ page.home_blocks_css|safe }}</style>{% endif %}
 </head>
 <body>
 {% include "partials/header.html" %}
@@ -93,18 +95,25 @@ META_PARTIAL = """{% if page.keywords %}<meta name="keywords" content="{{ page.k
 {% endif %}<meta name="twitter:card" content="{% if page.og.image %}summary_large_image{% else %}summary{% endif %}">
 {% if page.published_at %}<meta property="article:published_time" content="{{ page.published_at }}">
 {% endif %}{% if page.updated_at %}<meta property="article:modified_time" content="{{ page.updated_at }}">
+{% endif %}{% if languages|length > 1 %}{% for l in languages %}<link rel="alternate" hreflang="{{ l.code }}" href="{{ page.canonical }}?lang={{ l.code }}">
+{% endfor %}<link rel="alternate" hreflang="x-default" href="{{ page.canonical }}">
 {% endif %}{% if page.json_ld %}<script type="application/ld+json">{{ page.json_ld|safe }}</script>
+{% endif %}{% if page.json_ld_breadcrumb %}<script type="application/ld+json">{{ page.json_ld_breadcrumb|safe }}</script>
 {% endif %}"""
 
 HEADER_PARTIAL = """<header class="site-header">
   <div class="container header-inner">
     <a class="brand" href="{{ url('home') }}">{{ (site['brand.name'] or site.name or 'Cenkor') }}</a>
+    <input type="checkbox" id="nav-toggle" class="nav-toggle">
+    <label for="nav-toggle" class="nav-burger" aria-label="菜单">☰</label>
     <nav class="nav">
       {% for item in nav('main') %}
       <a href="{{ item.url }}" target="{{ item.target }}">{{ item.label }}</a>
       {% endfor %}
       <a href="{{ url('search') }}">搜索</a>
+      <a href="/login">登录</a>
       <a href="/account">会员中心</a>
+      {% if languages|length > 1 %}<span class="langs">{% for l in languages %}<a href="?lang={{ l.code }}">{{ l.name }}</a>{% endfor %}</span>{% endif %}
     </nav>
   </div>
 </header>
@@ -114,6 +123,7 @@ FOOTER_PARTIAL = """<footer class="site-footer">
   <div class="container footer-inner">
     <p>{{ (site['brand.name'] or site.name or 'Cenkor') }}{% if site['brand.description'] %} · {{ site['brand.description'] }}{% endif %}</p>
     <p class="muted">
+      {% for item in nav('footer') %}<a href="{{ item.url }}">{{ item.label }}</a> · {% endfor %}
       <a href="{{ url('home') }}">首页</a>
       · <a href="{{ base_url }}/llms.txt">llms.txt</a>
       · <a href="{{ base_url }}/sitemap.xml">sitemap</a>
@@ -122,6 +132,12 @@ FOOTER_PARTIAL = """<footer class="site-footer">
   </div>
 </footer>
 """
+
+BLOCKS_PARTIAL = """{% if is_home and page.home_blocks_html %}
+<div class="home-blocks">{{ page.home_blocks_html|safe }}</div>
+{% endif %}
+"""
+
 
 CARD_PARTIAL = """<a class="card" href="{{ r.url }}">
   {% if r.cover %}<img class="card-cover" src="{{ r.cover|asset_url }}" alt="{{ r.title }}" loading="lazy">{% endif %}
@@ -233,6 +249,14 @@ DETAIL = """{% extends "layout.html" %}
     </div>
   </header>
   {% if item.cover %}<img class="post-cover" src="{{ item.cover|asset_url }}" alt="{{ item.title }}">{% endif %}
+  {% if item.toc and item.toc|length >= 3 %}
+  <nav class="toc">
+    <strong>目录</strong>
+    <ul>
+      {% for h in item.toc %}<li class="toc-l{{ h.level }}"><a href="#{{ h.id }}">{{ h.text }}</a></li>{% endfor %}
+    </ul>
+  </nav>
+  {% endif %}
   <div class="post-body">{{ item.body_html|safe }}</div>
   {% if item.tags %}<div class="chips">{% for t in item.tags %}<span class="chip">{{ t }}</span>{% endfor %}</div>{% endif %}
 </article>
@@ -253,8 +277,10 @@ DETAIL = """{% extends "layout.html" %}
 
 LIST = """{% extends "layout.html" %}
 {% block content %}
+{% include "partials/blocks.html" %}
 <section class="section">
-  <h1 class="section-title">{{ page.title }}</h1>
+  {% if page.kind == 'home' and page.home_blocks_html %}<h2 class="section-title">最新内容</h2>{% endif %}
+  {% if page.kind != 'home' %}<h1 class="section-title">{{ page.title }}</h1>{% endif %}
   {% if page.description %}<p class="section-desc">{{ page.description }}</p>{% endif %}
   <div class="cards">
     {% for r in items %}
@@ -412,6 +438,33 @@ main.container { padding-top: 36px; padding-bottom: 56px; }
 }
 """
 
+EXTRA_CSS = """
+/* P1: mobile menu + dark mode + toc */
+.nav-toggle{display:none}
+.nav-burger{display:none}
+.toc{background:var(--surface,#f8fafc);border:1px solid var(--line,#e5e7eb);border-radius:10px;padding:14px 18px;margin:0 0 20px}
+.toc ul{list-style:none;margin:8px 0 0;padding:0}
+.toc li{margin:4px 0}
+.toc-l3{padding-left:16px;font-size:14px}
+@media (max-width:720px){
+  .header-inner{flex-wrap:wrap}
+  .nav-burger{display:block;margin-left:auto;cursor:pointer;font-size:22px;line-height:1}
+  .nav{display:none;width:100%;flex-direction:column;align-items:flex-start;gap:10px;padding:10px 0}
+  .nav-toggle:checked ~ .nav{display:flex}
+}
+@media (prefers-color-scheme:dark){
+  html{color-scheme:dark}
+  body{background:#0f1115;color:#e5e7eb}
+  .site-header,.site-footer{background:#151922;border-color:#262b36}
+  .card,.side-block{background:#171a21;border-color:#262b36}
+  .muted,.section-desc,.card-desc{color:#9ca3af}
+  a{color:#93c5fd}
+  .post-body{color:#e5e7eb}
+  .toc{background:#171a21;border-color:#262b36}
+}
+"""
+
+
 FILES: dict[str, str] = {
     "layout.html": LAYOUT,
     "list.html": LIST,
@@ -422,9 +475,10 @@ FILES: dict[str, str] = {
     "partials/header.html": HEADER_PARTIAL,
     "partials/footer.html": FOOTER_PARTIAL,
     "partials/card.html": CARD_PARTIAL,
+    "partials/blocks.html": BLOCKS_PARTIAL,
     "partials/pagination.html": PAGINATION_PARTIAL,
     "partials/comments.html": COMMENTS_PARTIAL,
     "macros/ui.html": UI_MACROS,
-    "assets/style.css": STYLE_CSS,
+    "assets/style.css": STYLE_CSS + EXTRA_CSS,
     "theme.json": MANIFEST_JSON,
 }

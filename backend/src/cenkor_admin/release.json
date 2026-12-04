@@ -1,5 +1,5 @@
 {
-  "version": "0.7.2",
+  "version": "0.8.0",
   "channel": "stable",
   "released_at": "2026-12-04",
   "notes_url": "https://github.com/likele001/cenkor-admin/releases",
@@ -8,5 +8,5 @@
   "core_pkg_url": "https://github.com/likele001/cenkor-admin/releases/latest",
   "upgrade_docs": "https://github.com/likele001/cenkor-admin/blob/main/docs/upgrade.md",
   "required_platform": ">=0.1.0",
-  "notes": "面板在线升级补齐两步：装依赖（requirements.txt 有变更时，失败即中止并回滚代码）+ 重建前端 dist（frontend/ 或 docs/ 有变更时，失败只告警并还原旧产物）。原先只做 git pull + alembic，v0.7.1 改的升级页文案根本不会生效。\n\n新增 scripts/gen-panel-env.sh：按宝塔原生端口生成可用的 backend/.env，随机密码，并打印面板上要执行的建库 / Redis / MinIO 命令。\n\n宝塔部署指南重写为完整步骤手册（十章 + 三个附录，含完整 .env 参考与面板逐字段填写表）；README 生产路径改为宝塔，Docker 降为一键试用；deploy.md 补 pgvector 完整安装。"
+  "notes": "首页可视化装修（CMS > 首页装修：10 种区块、排序、内嵌预览、保存即生效，不建新表无需迁移）；正文自动目录、面包屑与 Organization 结构化数据、站点 RSS（/rss.xml）、移动端汉堡菜单与暗色模式、多语言 hreflang；修复 TemplateContext._site_config() 未按站点过滤导致的多站点串配置。"
 }

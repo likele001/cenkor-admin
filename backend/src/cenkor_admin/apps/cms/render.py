@@ -349,6 +349,7 @@ def _build_context(
         "theme": theme_package.resolve_settings(manifest, ctx.site_meta()) if manifest else {},
         # 模板里判断首页用：{% if is_home %} 放 Hero / 大标题
         "is_home": _is_home(model),
+        "languages": ctx.languages(),
         "now": datetime.now(),
     })
     return data

@@ -90,6 +90,17 @@ interface MenuItem {
   sort?: number
 }
 
+// 首页装修：新功能，老库的菜单表里没有这条记录，前端兜底一个入口。
+const HOME_BLOCKS_MENU: MenuItem = {
+  id: 9997,
+  key: 'cms:home-blocks',
+  title: '首页装修',
+  path: '/cms/home-blocks',
+  parent_id: null,
+  icon: 'layout',
+  sort: 79,
+}
+
 // 会员管理菜单由后端按站点动态生成，老库可能还没有这条记录。
 // 这里做一次性兜底，保证升级后不用先去菜单表里手动加才能看到入口。
 const MEMBER_MENU: MenuItem = {
@@ -102,8 +113,11 @@ const MEMBER_MENU: MenuItem = {
   sort: 80,
 }
 function withMemberMenu(items: MenuItem[]): MenuItem[] {
-  if (items.some((m) => m.path === '/cms/members')) return items
-  return [...items, MEMBER_MENU]
+  let out = items.some((m) => m.path === '/cms/home-blocks')
+    ? items
+    : [...items, HOME_BLOCKS_MENU]
+  if (!out.some((m) => m.path === '/cms/members')) out = [...out, MEMBER_MENU]
+  return out
 }
 
 const flatMenus = computed(() => {

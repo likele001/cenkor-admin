@@ -683,8 +683,34 @@ class TemplateContext:
         self._site_cache = data
         return data
 
+    def languages(self) -> list[dict[str, Any]]:
+        """站点启用的语言。没配过就退回站点 locale，模板里永远拿到非空列表。"""
+        cached = getattr(self, "_langs", None)
+        if cached is not None:
+            return cached
+        rows = self.session.execute(
+            select(models.Language)
+            .where(models.Language.enabled.is_(True))
+            .order_by(
+                models.Language.is_default.desc(),
+                models.Language.sort,
+                models.Language.id,
+            )
+        ).scalars().all()
+        out = [
+            {"code": r.code, "name": r.name, "is_default": bool(r.is_default)}
+            for r in rows
+        ]
+        if not out:
+            locale = str(self._site_dict().get("locale") or "zh-CN")
+            out = [{"code": locale, "name": locale, "is_default": True}]
+        self._langs = out
+        return out
+
     def _site_config(self) -> dict[str, Any]:
-        rows = self.session.execute(select(models.SiteConfig)).scalars().all()
+        rows = self.session.execute(
+            select(models.SiteConfig).where(models.SiteConfig.site_id == self.site_id)
+        ).scalars().all()
         return {r.key: r.value for r in rows}
 
     # ------------------------------------------------------------ 10. pagination
