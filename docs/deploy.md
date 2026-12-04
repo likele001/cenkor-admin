@@ -266,6 +266,63 @@ sudo -u postgres $PG/psql -p 5432 -c "CREATE DATABASE cenkor OWNER cenkor TEMPLA
 > 本机只有 `C.utf8` locale（`en_US.utf8` 未生成），建库时用 `C.UTF-8`。
 > 建表由后端 lifespan 自动完成，无需手动跑迁移。
 
+### 5.1.1 pgvector（可选，推荐）
+
+AI 语义检索使用。**装与不装都能跑**：
+
+| 情况 | `cms_embeddings.vector` 列 | 检索 |
+|---|---|---|
+| 装了 pgvector | `vector(1024)` + HNSW 余弦索引 | 走索引 |
+| 没装 | 自动降级 `double precision[]` | 可用，但顺序扫描 |
+
+> ⚠️ **顺序很重要**：迁移只在**首次**执行时判断扩展在不在。
+> 先装扩展、再首次启动后端；已经启动过的库，装完扩展后补跑一次
+> `backend/scripts/enable_pgvector.py`（幂等，已是 `vector(1024)` 就跳过）。
+
+宝塔自带 PG 不含 pgvector，源码编译（本机实测 v0.8.0）：
+
+```bash
+# 编译依赖（Ubuntu/Debian；CentOS 用 yum install -y gcc make postgresql16-devel）
+sudo apt update && sudo apt install -y build-essential git
+
+git clone --branch v0.8.0 --depth 1 https://github.com/pgvector/pgvector.git
+cd pgvector
+make
+# 关键：PG_CONFIG 指向宝塔的 pg_config，否则会装进系统 PostgreSQL 的目录
+sudo make install PG_CONFIG=/www/server/pgsql/bin/pg_config
+```
+
+确认文件落位（两个都必须存在）：
+
+```bash
+ls /www/server/pgsql/lib/vector.so
+ls /www/server/pgsql/share/extension/vector.control
+```
+
+启用扩展（每个库都要建一次）：
+
+```bash
+PG=/www/server/pgsql/bin
+sudo -u postgres $PG/psql -p 5432 -d cenkor -c "CREATE EXTENSION IF NOT EXISTS vector;"
+sudo -u postgres $PG/psql -p 5432 -tAc "select extversion from pg_extension where extname='vector';"
+# 期望：0.8.0
+```
+
+已启动过的库补跑升级脚本：
+
+```bash
+cd backend && PYTHONPATH=src python scripts/enable_pgvector.py
+# 默认会清空旧向量（维度不一致无法直接转换）；保留加 --keep-vectors（仅当全部 1024 维）
+```
+
+其他环境：
+
+- **Ubuntu 24.04 系统包**：`sudo apt install -y postgresql-16-pgvector`。
+  版本可能低于 0.5，低于 0.5 时列能升级但 HNSW 索引建不出来（脚本会提示，查询仍可用）
+- **Docker**：把 `postgres:16-alpine` 换成 `pgvector/pgvector:pg16`，迁移会自动 `CREATE EXTENSION`
+
+> HNSW 需要 pgvector ≥ 0.5。低于 0.5 不是错误，只是检索退化为顺序扫描。
+
 ### 5.2 Redis
 
 | 项 | 值 |
@@ -438,10 +495,10 @@ sudo dpkg -i minio_20250907161309.0.0_amd64.deb
 ```bash
 cd /www/wwwroot/cenkor-admin
 
-# 单个构建（根 package.json 里有这三个别名）
+# 单个构建（别名定义见根 package.json）
 npm run build:admin        # → frontend/admin-web/dist
-npm run build:portal       # → frontend/portal-web/dist
-npm run build:developer    # → frontend/developer-web/dist
+# portal / developer 是私有资产，不在开源仓库里：
+# 目录存在时才有这两个别名可跑，开源 checkout 里构建脚本会自动跳过
 
 # landing-web 根 package.json 没有别名，需进目录构建
 cd frontend/landing-web && npm run build && cd ../..
@@ -452,7 +509,7 @@ bash scripts/build-frontends.sh
 
 > `scripts/build-frontends.sh` 会透传 `VITE_API_BASE_URL`。**留空即走同域 `/api/`**，
 > 这是本机生产的正确取值——填绝对地址会立刻触发 CORS（见 §10.5）。脚本里
-> `developer-web` 缺失时是**跳过而不是报错**（该目录属闭源商业资产，可能不在分发版本里）。
+> `portal-web` / `developer-web` 缺失时是**跳过而不是报错**（两者属私有资产，不在开源仓库里）。
 
 宝塔 nginx 的 root 直接指向 `dist`，**构建完即生效**（无需重启 nginx）。
 

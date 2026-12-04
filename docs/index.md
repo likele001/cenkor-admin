@@ -96,7 +96,8 @@ Cenkor Admin 文档目录。按用途选择。
 | `scripts/gen-app.py` | **CRUD 代码生成器**（spec YAML → App：后端 + 前端插件 + 迁移） | [dev_guide.md](dev_guide.md) |
 | `scripts/package-core.sh` | 打核心平台包 | [packaging.md](packaging.md) |
 | `scripts/package-app.sh` | 打单个应用包 | [apps/development_guide.md](apps/development_guide.md) |
-| `scripts/gen-secrets.sh` | 生成 `.env.prod` | [packaging.md](packaging.md) |
+| `scripts/gen-secrets.sh` | 生成 `.env.prod`（Docker 部署用） | [packaging.md](packaging.md) |
+| `scripts/gen-panel-env.sh` | 生成 `backend/.env`（宿主机 + 宝塔用，随机密码 + 面板命令） | [baota_static_deploy.md](baota_static_deploy.md) |
 | `scripts/preflight-release.sh` | **发版前本地预检**（8 项，与 CI 门禁对应） | [release-gate.md](release-gate.md) |
 | `scripts/release.sh` | 维护者发版 | [upgrade.md](upgrade.md) |
 | `scripts/upgrade.sh` | 升级 | [upgrade.md](upgrade.md) |

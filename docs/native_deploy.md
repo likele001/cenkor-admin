@@ -11,14 +11,18 @@
 
 ## 前置依赖
 
-- Python 3.11+
-- Node.js 20+
+- Python 3.11+（`backend/pyproject.toml` 里 `requires-python = ">=3.11"`）
+- Node.js 20+（**仅构建前端 dist 时需要**，用现成 dist 可不装）
 - PostgreSQL 16（宝塔软件商店或系统包）
+  - **pgvector（可选，推荐）**：AI 语义检索用。宝塔自带 PG 不含该扩展，
+    需源码编译，步骤见 [`deploy.md` §5.1.1](deploy.md#511-pgvector可选推荐)
 - Redis 7
 - MinIO（本机为 systemd 托管的原生服务，数据目录 `/var/minio/data`）
-  ⚠️ 官方下载站 `dl.min.io` 已返回 **410**，`wget dl.min.io/...` 那套教程已失效；
-  安装步骤（GitHub Release 的 `.deb` / 裸二进制 + systemd 单元）见
-  [`deploy.md` §5.3](deploy.md#53-minio本地对象存储--双写备份) 的「安装 MinIO（宿主机）」
+  - ⚠️ **必需项**：后端只有 S3/MinIO 驱动，没有本地磁盘后备；
+    可用任意 S3 兼容对象存储替代，bucket 在首次上传时自动创建
+  - ⚠️ 官方下载站 `dl.min.io` 已返回 **410**，`wget dl.min.io/...` 那套教程已失效；
+    安装步骤（GitHub Release 的 `.deb` / 裸二进制 + systemd 单元）见
+    [`deploy.md` §5.3](deploy.md#53-minio本地对象存储--双写备份) 的「安装 MinIO（宿主机）」
 
 ## 步骤
 

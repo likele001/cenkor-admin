@@ -6,7 +6,8 @@
 底层是模块化企业后台底座（FastAPI + Vue 3 + 多租户 + RBAC），
 ERP / MES / CRM 等以可装卸应用形式按需安装；核心平台可独立部署，**不依赖官网**。
 
-> 一分钟部署：`bash scripts/bootstrap-fullstack.sh`
+> 生产部署（本机方案）：宝塔面板，见 [docs/baota_static_deploy.md](docs/baota_static_deploy.md)
+> 一键试用（Docker）：`bash scripts/bootstrap-fullstack.sh`
 
 | 项 | 值 |
 |----|---|
@@ -20,8 +21,11 @@ ERP / MES / CRM 等以可装卸应用形式按需安装；核心平台可独立�
 📦 **打包交付**：[`docs/packaging.md`](docs/packaging.md)
 🤝 **参与贡献**：[`CONTRIBUTING.md`](CONTRIBUTING.md)
 
-## 一键部署（Docker，推荐）
+## 一键部署（Docker，可选）
 
+> **本机生产不用 Docker**，走下面的「生产部署（宝塔面板）」。
+> 这条 Docker 路径适合演示、交付试用、或在干净机器上快速验证全栈。
+>
 > 后端 + Celery + PostgreSQL + Redis + MinIO + 三个前端全部容器化，前端内置 Nginx。
 > **不需要预先安装任何中间件**，一台装了 Docker 的干净机器即可。
 
@@ -124,60 +128,129 @@ docker compose -f docker-compose.yml up -d   # 显式指定文件，避免误跑
 >
 > 这两步在 `bash scripts/bootstrap-fullstack.sh` 部署流程里已自动完成。
 
-## 生产部署（核心）
+## 生产部署（宝塔面板）
 
-> 部署到公网前，请先完成上文「安全提示」中的三件事（改默认密码、换 `SECRET_KEY`、
-> 清理种子账号），并确认 `.env` 未被提交进版本库。
-
-**本机生产环境是「宿主机 + 宝塔」，不使用 Docker：**
+> **本机生产就是这条路径：宿主机 + 宝塔，不使用 Docker。**
+> 从零开始的逐步操作（含每个 `.env` 变量怎么填）见
+> **[docs/baota_static_deploy.md](docs/baota_static_deploy.md)**。
 
 | 组件 | 位置 | 端口 |
 |---|---|---|
-| 后端 FastAPI | 宝塔 Python 项目 `cenkor`（用户 `www`） | `8002` |
-| PostgreSQL | 宿主机原生 | `5432` |
-| Redis | 宿主机原生 | `6379` / `db5` |
-| MinIO | 宿主机原生（systemd） | `9000` |
-| 前端 | 宝塔 nginx 直接 serve `frontend/*/dist` | — |
+| 后端 FastAPI | 宝塔 Python 项目 `cenkor`（用户 `www`） | `127.0.0.1:8002` |
+| PostgreSQL 16 | 面板软件商店安装 | `127.0.0.1:5432` |
+| Redis 7 | 面板软件商店安装（`requirepass`） | `127.0.0.1:6379` |
+| MinIO | 宿主机二进制 + systemd | `127.0.0.1:9000` |
+| 前端 | 宝塔 Nginx 直接 serve `frontend/admin-web/dist` | 80 / 443 |
 
-📖 **完整流程 / 端口台账 / 配置优先级 / 验证清单 / 回滚与排障 → [`docs/deploy.md`](docs/deploy.md)**
+### 部署 8 步
+
+**第 1 步 · 面板装软件**：软件商店安装 Nginx、PostgreSQL 16、Redis 7、Node 20/22；
+MinIO 商店里没有，用二进制 + systemd 装（完整命令见
+[部署文档 §7 · MinIO 宿主机安装](docs/baota_static_deploy.md#七minio宿主机安装启动与建桶)）；
+pgvector 源码编译（可选，AI 语义检索用）。
+
+**第 2 步 · 拉代码 + Python 环境 + 装依赖**：
 
 ```bash
-# 前端依赖在【仓库根】装一次（npm workspaces，锁文件只有根目录的 package-lock.json）
-npm ci                             # 不要在 frontend/*/ 里单独 npm install
-bash scripts/build-frontends.sh    # 构建前端 dist（宝塔直接 serve，构建完即生效）
-# 后端改动后：在宝塔面板 → 网站 → Python 项目 → cenkor → 重启
+cd /www/wwwroot
+git clone <你的仓库地址> admin
+cd admin
+# 宝塔 → Python 项目 → 环境管理，创建 3.11/3.12 环境 cenkor
+# 环境路径：/www/server/pyporject_evn/cenkor
+
+export VENV=/www/server/pyporject_evn/cenkor
+cd backend
+$VENV/bin/pip install -r requirements.txt
 ```
 
-> 🔴 **依赖安装必须在仓库根执行 `npm ci`，不要进 `frontend/*/` 里装。**
+**第 3 步 · 复制并修改 `backend/.env`**（先复制模板，再改 Docker 默认值）：
+
+```bash
+cd /www/wwwroot/admin/backend
+cp -n .env.example .env          # 先复制，别跳过
+```
+
+模板里的端口和密码是 Docker 版（`5433 / 6380 / 9002`、`change-me`），直接启动连不上。
+按 [部署文档 §4.2](docs/baota_static_deploy.md) 的命令一次性改成本机端口 + 随机密码，
+再按 §4.3 补上 `APP_ENV=production` / `DEBUG=false`。
+不想手工改也可以：`cd .. && ADMIN_DOMAIN=... PORTAL_DOMAIN=... bash scripts/gen-panel-env.sh --force`。
+
+**`.env` 必须放在 `backend/.env`，权限 600、属主 `www`。**
+另外确认 `S3_ENDPOINT` 是浏览器可访问的地址（公网 IP:9000 或 MinIO 子域），不要只写 `127.0.0.1`。
+
+**第 4 步 · 建库**（密码直接用 `.env` 里的，保证三边一致）：
+
+```bash
+cd /www/wwwroot/admin/backend
+PG_PW=$(grep -E '^POSTGRES_PASSWORD=' .env | cut -d= -f2-)
+
+/www/server/pgsql/bin/psql -U postgres -d postgres <<SQL
+CREATE USER cenkor WITH PASSWORD '$PG_PW';
+CREATE DATABASE cenkor OWNER cenkor ENCODING 'UTF8' TEMPLATE template0;
+\c cenkor
+GRANT ALL ON SCHEMA public TO cenkor;
+SQL
+```
+
+**第 5 步 · Redis 设密码**：从 `.env` 的 `REDIS_URL` 取出密码，面板 → Redis → 配置修改，
+加 `requirepass 同一个密码`，重载。库号与 `.env` 的 `REDIS_URL` 保持一致（默认 db5）。
+
+**第 6 步 · MinIO 账号**：把 `.env` 里的 `S3_ACCESS_KEY` / `S3_SECRET_KEY` 写进
+`/etc/default/minio` 的 `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD`，重启 minio；
+用 `mc` 建 `cenkor-public` / `cenkor-private` 两个桶，公开桶设匿名读。
+
+**第 7 步 · 迁移、初始化管理员**：
+
+```bash
+export VENV=/www/server/pyporject_evn/cenkor
+cd /www/wwwroot/admin/backend
+
+$VENV/bin/alembic upgrade heads
+
+PYTHONPATH=src $VENV/bin/python3 -m cenkor_admin.scripts.seed
+# 打印一次管理员 admin@cenkor.cn 的随机初始口令
+```
+
+**第 8 步 · 添加 Python 项目 + 构建前端 + 建站**：
+
+| 字段 | 值 |
+|---|---|
+| 项目名称 | `cenkor` |
+| 项目路径 / 运行目录 | `/www/wwwroot/admin/backend` |
+| 启动方式 | 命令行启动 |
+| 启动命令 | `/www/server/pyporject_evn/cenkor/bin/python3 -m uvicorn cenkor_admin.main:app --host 127.0.0.1 --port 8002 --app-dir /www/wwwroot/admin/backend/src` |
+| 环境变量 | 从文件加载 → `/www/wwwroot/admin/backend/.env` |
+| 启动用户 | `www` |
+| 安装依赖包 | `backend/requirements.txt` |
+
+> **不要加 `--workers`**：启动时会跑数据库迁移，多 worker 会并发迁移。
+
+```bash
+cd /www/wwwroot/admin
+npm ci                          # 仓库根装一次（npm workspaces）
+bash scripts/build-frontends.sh # 产物：frontend/admin-web/dist
+```
+
+宝塔新建站点 → 根目录指向 `frontend/admin-web/dist` → 纯静态；
+伪静态用 `deploy/baota/rewrite-admin.conf`；`/api/` 反代到 `127.0.0.1:8002`；
+最后申请 Let's Encrypt 证书并强制 HTTPS。
+
+📖 **每一步的字段、SQL、报错处理、验收清单 → [docs/baota_static_deploy.md](docs/baota_static_deploy.md)**
+📖 **本机端口台账 / 配置优先级 / 回滚 → [docs/deploy.md](docs/deploy.md)**
+
+> 🔴 **前端依赖必须在仓库根执行 `npm ci`，不要进 `frontend/*/` 里单独装。**
 > 原因与故障排查见文档中心「[二次开发指南 → 前端依赖安装与构建故障排查](https://admin.cenkor.cn/landing/docs/dev_guide)」。
 
-**可选部署模式**（交付给别人 / 换环境，本机未采用）：
-
-```bash
-bash scripts/bootstrap-fullstack.sh     # 见上方「一键部署（Docker）」
-```
-
-- 后端 API：http://服务器IP:8001/api/health → `/api/docs`
-- 管理后台：http://服务器IP:5185
-- 门户：http://服务器IP:5192
-- 开发者门户：http://服务器IP:5175（可选，需 `--profile developer` 且源码齐全）
-
-> 首次部署自动完成：生成 `.env`（随机密钥）→ 数据库迁移建表 → 灌入种子数据 → 打印访问地址与初始口令。
-> 以上全部由容器入口脚本 `docker/fullstack/entrypoint.sh` 完成，**不再需要手动 `exec` 两条命令**。
-> 完整说明见 [`docs/fullstack_deploy.md`](docs/fullstack_deploy.md)。
-
-其他部署模式：
+其他部署模式（交付 / 换环境时用）：
 
 | 模式 | 命令 | 文档 |
 |------|------|------|
-| Docker 全栈（交付演示） | `bash scripts/deploy.sh --mode docker` | [`docs/fullstack_deploy.md`](docs/fullstack_deploy.md) |
+| Docker 全栈（演示 / 交付） | `bash scripts/bootstrap-fullstack.sh` | [`docs/fullstack_deploy.md`](docs/fullstack_deploy.md) |
 | 宝塔静态 dist + Docker 中间件 | `bash scripts/deploy.sh --mode baota-static` | [`docs/baota_static_deploy.md`](docs/baota_static_deploy.md) |
 | 裸机 systemd | `sudo bash scripts/install-native.sh` | [`docs/native_deploy.md`](docs/native_deploy.md) |
 
-```bash
-bash scripts/gen-secrets.sh          # 通用域名占位符
-bash scripts/deploy-baota-static.sh    # 构建 dist + 起后端
-```
+> Docker 全栈首次启动会自动生成 `.env`（随机密钥）→ 迁移建表 → 灌种子数据 → 打印初始口令。
+> 地址：管理后台 `http://<IP>:5185`、用户中心 `http://<IP>:5192`、API `http://<IP>:8001/api/docs`。
 
 ## 模块
 

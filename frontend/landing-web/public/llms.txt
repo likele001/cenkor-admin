@@ -6,7 +6,7 @@
 - 官网：https://admin.cenkor.cn/landing/
 - 文档中心：https://admin.cenkor.cn/landing/docs
 - 语言：zh-CN
-- 更新：2026-12-03
+- 更新：2026-12-04
 
 ## 官网页面
 
@@ -24,7 +24,7 @@
 
 - [Cenkor Admin 系统更新日志](https://admin.cenkor.cn/landing/docs-content/CHANGELOG.md)
 - [AI 配置 · 后台可视化管理](https://admin.cenkor.cn/landing/docs-content/ai-settings.md)
-- [Cenkor Admin · 宝塔面板完整部署指南](https://admin.cenkor.cn/landing/docs-content/baota_static_deploy.md)
+- [Cenkor Admin · 宝塔面板部署指南](https://admin.cenkor.cn/landing/docs-content/baota_static_deploy.md)
 - [CMS AI 能力](https://admin.cenkor.cn/landing/docs-content/cms-ai.md)
 - [Cenkor Admin · 核心平台（不含官网）](https://admin.cenkor.cn/landing/docs-content/core_platform.md)
 - [cenkor-admin 数据库迁移规范（开发者必读）](https://admin.cenkor.cn/landing/docs-content/database-migrations.md)
