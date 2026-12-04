@@ -12,6 +12,18 @@ on:
   push:
     tags:
       - "v*"
+  # 手动重发入口。
+  #
+  # 正常发版靠推 tag 触发；这个入口解决两种「推了 tag 但跑不起来」的情况：
+  #   1. tag 已经推上去，gate 红了。修完按 docs/release-gate.md §四 应该重打 tag，
+  #      但如果 Release 还没发布，直接在这儿选那个 tag 重跑更省事。
+  #   2. GitHub 侧的 push 事件没投递成 workflow 运行。2026-12-04 真实遇到过：
+  #      打 v0.7.2 的 tag 后既没有 Release 运行、main 的 CI 也没建，而手动触发
+  #      同一 commit 立刻正常。事件流水滞后，等不来只能主动触发。
+  #
+  # 复用的是同一份文件，校验逻辑完全一样（GITHUB_REF_NAME 在 tag ref 上仍是 vX.Y.Z）。
+  # 用法：gh workflow run release.yml --ref v0.7.2
+  workflow_dispatch:
 
 permissions:
   contents: write   # 创建 Release
@@ -54,6 +66,12 @@ jobs:
       - name: 校验 tag 与 VERSION 文件一致
         id: check
         run: |
+          # 手动触发时如果 ref 选成了分支，下面拿 GITHUB_REF_NAME 去和 VERSION 比
+          # 会报出「tag (main) 与 VERSION 不一致」这种看不懂的错，先给条明白的。
+          if [ "${GITHUB_REF#refs/tags/}" = "$GITHUB_REF" ]; then
+            echo "::error::本工作流必须在 tag 上运行（当前 ${GITHUB_REF}）。手动触发时请在「Use workflow from」里选择 vX.Y.Z 标签。"
+            exit 1
+          fi
           TAG="${GITHUB_REF_NAME}"                 # 如 v0.2.0
           FILE_VER="$(tr -d ' \r\n' < backend/src/cenkor_admin/VERSION)"
           TAG_VER="${TAG#v}"                        # 去掉前缀 v
