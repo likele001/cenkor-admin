@@ -3,7 +3,7 @@ import { useI18n } from 'vue-i18n'
 const { t } = useI18n()
 import { ref, onMounted, onBeforeUnmount, computed } from 'vue'
 import { api } from '@/lib/api'
-import { productLabel, devMethodLabel } from '@/lib/products'
+import { productLabel, devMethodLabel, PRODUCT_KEYS } from '@/lib/products'
 
 interface AppItem {
   key: string
@@ -249,6 +249,24 @@ async function saveGrants() {
   }
 }
 
+/** 逐页拉全某个状态的全部提交（后端 page_size 上限 100）。
+ *  只取第一页时列表永远停在 20 条：上架一条后下一页补位，计数看起来不变。 */
+async function fetchAllSubmissions(status: string, extra: Record<string, any> = {}) {
+  const items: PendingApp[] = []
+  const pageSize = 100
+  let page = 1
+  for (;;) {
+    const { data } = await api.get('/api/v1/store/submissions', {
+      params: { status, page, page_size: pageSize, ...extra },
+    })
+    const batch = data.items || []
+    items.push(...batch)
+    if (batch.length < pageSize || items.length >= (data.total || 0)) break
+    page += 1
+  }
+  return items
+}
+
 async function loadPending() {
   selectedIds.value = new Set()
   try {
@@ -258,18 +276,18 @@ async function loadPending() {
     // 上架与审核是两条状态：approved=审核通过未上架，published=已上架可分发，
     // yanked=撤回上架（只拦新下载，已装实例不受影响）。
     const [pending, approved, published, installed, yanked] = await Promise.all([
-      api.get('/api/v1/store/submissions', { params: { status: 'pending' } }),
-      api.get('/api/v1/store/submissions', { params: { status: 'approved' } }),
-      api.get('/api/v1/store/submissions', { params: { status: 'published' } }),
-      api.get('/api/v1/store/submissions', { params: { status: 'installed', only_active: true } }),
-      api.get('/api/v1/store/submissions', { params: { status: 'yanked' } }),
+      fetchAllSubmissions('pending'),
+      fetchAllSubmissions('approved'),
+      fetchAllSubmissions('published'),
+      fetchAllSubmissions('installed', { only_active: true }),
+      fetchAllSubmissions('yanked'),
     ])
     pendingApps.value = [
-      ...(pending.data.items || []),
-      ...(approved.data.items || []),
-      ...(published.data.items || []),
-      ...(installed.data.items || []),
-      ...(yanked.data.items || []),
+      ...pending,
+      ...approved,
+      ...published,
+      ...installed,
+      ...yanked,
     ]
   } catch (e: any) {
     console.error('load pending submissions fail', e)
@@ -291,7 +309,8 @@ async function reviewSubmission(id: number, action: 'approve' | 'reject') {
 async function publishSubmission(id: number, republish = false) {
   acting.value = `publish-${id}`
   try {
-    await api.post(`/api/v1/store/submissions/${id}/publish`, { republish })
+    const { data } = await api.post(`/api/v1/store/submissions/${id}/publish`, { republish })
+    alert(`已上架 ${data.app_key || ''}${data.version ? ' @ ' + data.version : ''}`)
     await loadPending()
   } catch (e: any) {
     alert(e?.response?.data?.detail || '上架失败')
@@ -372,6 +391,41 @@ async function batchReview(action: 'approve' | 'reject') {
   }
 }
 
+/** 已通过（待上架）列表：支持多选批量上架 */
+const selectableApproved = computed(() =>
+  pendingApps.value.filter(s => s.status === 'approved'),
+)
+const selectedApprovedIds = computed(() =>
+  selectableApproved.value.filter(s => selectedIds.value.has(s.id)).map(s => s.id),
+)
+const allApprovedSelected = computed(() =>
+  selectableApproved.value.length > 0 &&
+  selectableApproved.value.every(s => selectedIds.value.has(s.id)),
+)
+function toggleSelectAllApproved() {
+  selectedIds.value = allApprovedSelected.value
+    ? new Set()
+    : new Set(selectableApproved.value.map(s => s.id))
+}
+async function batchPublish() {
+  const ids = Array.from(selectedApprovedIds.value)
+  if (!ids.length) return
+  if (!confirm(`确认批量上架选中的 ${ids.length} 个应用？`)) return
+  batchActing.value = true
+  try {
+    const { data } = await api.post('/api/v1/store/submissions/batch-publish', { ids })
+    const skipped = data.skipped || []
+    alert(`已上架 ${data.updated} 个${skipped.length ? `，跳过 ${skipped.length} 个：\n` +
+      skipped.map((s: any) => `#${s.id} ${s.reason}`).join('\n') : ''}`)
+    selectedIds.value = new Set()
+    await loadPending()
+  } catch (e: any) {
+    alert(e?.response?.data?.detail || '批量上架失败')
+  } finally {
+    batchActing.value = false
+  }
+}
+
 async function installSubmission(id: number) {
   acting.value = `install-${id}`
   try {
@@ -397,7 +451,10 @@ async function storeInstall(app: StoreApp) {
 
 async function loadStore() {
   try {
-    const { data } = await api.get('/api/v1/store/apps')
+    // 商店只展示当前产品（cenkor-admin）的应用，其他产品走各自实例
+    const { data } = await api.get('/api/v1/store/apps', {
+      params: { product: 'cenkor-admin' },
+    })
     storeCatalog.value = data.items || []
   } catch (e: any) {
     console.error('load store catalog fail', e)
@@ -431,6 +488,9 @@ interface CloudApp {
   icon: string
   category: string
   author: string
+  /** 归属产品（分发隔离）：cenkor-admin / cenkormes / lightmes / cenkor-process */
+  product: string
+  product_label?: string
   price: CloudPrice | null
   /** 免费应用（官方价格未启用）——免费且本地有代码时无需授权码 */
   is_free: boolean
@@ -466,6 +526,11 @@ const boundAccount = ref<string>(localStorage.getItem(BIND_ACCOUNT_KEY) || '')
 const cloudStatus = ref<any>({})
 const cloudApps = ref<CloudApp[]>([])
 const cloudPurchases = ref<CloudPurchase[]>([])
+/** 官方应用市场筛选：程序（产品）→ 应用类型（分类） */
+const cloudProduct = ref('cenkor-admin')
+const cloudCategory = ref('')
+const cloudProducts = ref<{ value: string; label: string; count: number }[]>([])
+const cloudCategories = ref<{ value: string; label: string; count: number }[]>([])
 const cloudLoaded = ref(false)
 const cloudError = ref('')
 const bindCode = ref<any>(null)
@@ -537,9 +602,14 @@ async function loadCloudStatus() {
 async function loadCloud() {
   cloudLoaded.value = false
   cloudError.value = ''
+  let categoryReset = false
   try {
     const { data } = await api.get('/api/v1/store/official/catalog', {
-      params: { page_size: 100 },
+      params: {
+        page_size: 100,
+        product: cloudProduct.value || undefined,
+        category: cloudCategory.value || undefined,
+      },
     })
     cloudApps.value = (data.items || []).map((a: any) => ({
       ...a,
@@ -548,7 +618,14 @@ async function loadCloud() {
       needs_upgrade: Boolean(a.has_update),
       license_input: a.license_input || '',
     }))
-    if (instanceToken.value) {
+    cloudProducts.value = data.products || []
+    cloudCategories.value = data.categories || []
+    // 切换程序后原分类可能不存在：自动回退到「全部」
+    if (cloudCategory.value && !cloudCategories.value.some((c) => c.value === cloudCategory.value)) {
+      cloudCategory.value = ''
+      categoryReset = true
+    }
+    if (!categoryReset && instanceToken.value) {
       try {
         const pur = await api.post('/api/v1/store/official/purchases', {
           instance_token: instanceToken.value,
@@ -557,7 +634,7 @@ async function loadCloud() {
       } catch {
         cloudPurchases.value = []
       }
-    } else {
+    } else if (!categoryReset) {
       cloudPurchases.value = []
     }
   } catch (e: any) {
@@ -566,7 +643,37 @@ async function loadCloud() {
   } finally {
     cloudLoaded.value = true
   }
+  if (categoryReset) await loadCloud()
 }
+
+/** 切换程序：重置应用类型并重新加载 */
+function setCloudProduct(p: string) {
+  if (cloudProduct.value === p) return
+  cloudProduct.value = p
+  cloudCategory.value = ''
+  void loadCloud()
+}
+
+/** 切换应用类型：重新加载 */
+function setCloudCategory(c: string) {
+  if (cloudCategory.value === c) return
+  cloudCategory.value = c
+  void loadCloud()
+}
+
+/** 程序的固定选项（全部产品 + 各产品），计数来自后端 products */
+const cloudProductOptions = computed(() => {
+  const counts = new Map(cloudProducts.value.map((p) => [p.value, p.count]))
+  const total = cloudProducts.value.reduce((sum, p) => sum + (p.count || 0), 0)
+  return [
+    { value: '', label: t('apps.productAll'), count: total },
+    ...PRODUCT_KEYS.map((k) => ({
+      value: k as string,
+      label: productLabel(k),
+      count: counts.get(k) || 0,
+    })),
+  ]
+})
 
 async function startBind() {
   try {
@@ -1010,13 +1117,26 @@ function categoryLabel(c: string): string {
         <button class="btn-ghost text-sm text-red-600" :disabled="!selectedPendingIds.length || batchActing" @click="batchReview('reject')">{{ batchActing ? $t('apps.处理中_bpjyjf') : $t('apps.批量驳回_d185oh') }}</button>
       </div>
 
+      <div
+        v-if="subTab === 'approved' && selectableApproved.length"
+        class="card flex items-center gap-3 flex-wrap py-3 mb-3"
+      >
+        <label class="flex items-center gap-2 text-sm cursor-pointer select-none">
+          <input type="checkbox" class="accent-ink-900" :checked="allApprovedSelected" @change="toggleSelectAllApproved" />
+          {{ t('apps.selectAll') }}（{{ selectableApproved.length }}）
+        </label>
+        <span class="text-xs text-ink-500">{{ $t('apps.已选_grpz') }} {{ selectedApprovedIds.length }} {{ $t('apps.个_ffu') }}</span>
+        <div class="flex-1"></div>
+        <button class="btn-primary text-sm" :disabled="!selectedApprovedIds.length || batchActing" @click="batchPublish">{{ batchActing ? $t('apps.处理中_bpjyjf') : t('apps.batchPublish') }}</button>
+      </div>
+
       <div v-if="filteredSubmissions.length === 0" class="card text-ink-500 text-center py-12">
         {{ t('apps.emptyPending') }}
       </div>
       <div v-for="app in filteredSubmissions" :key="app.id" class="card">
         <div class="flex items-start gap-3">
           <input
-            v-if="app.status === 'pending'"
+            v-if="app.status === 'pending' || app.status === 'approved'"
             type="checkbox"
             class="mt-1.5 accent-ink-900"
             :checked="selectedIds.has(app.id)"
@@ -1164,6 +1284,33 @@ function categoryLabel(c: string): string {
           </div>
           <button class="btn-ghost text-sm text-red-600 shrink-0" @click="unbind">{{ t("apps.解绑_o5e6") }}</button>
         </div>
+      </div>
+
+      <!-- 两级筛选：程序（产品）→ 应用类型 -->
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="text-xs text-ink-400">{{ t('apps.filterProduct') }}</span>
+        <button
+          v-for="p in cloudProductOptions"
+          :key="p.value || 'all'"
+          class="btn-ghost text-xs"
+          :class="cloudProduct === p.value && 'bg-ink-100'"
+          @click="setCloudProduct(p.value)"
+        >{{ p.label }} ({{ p.count }})</button>
+      </div>
+      <div v-if="cloudCategories.length" class="flex flex-wrap items-center gap-2">
+        <span class="text-xs text-ink-400">{{ t('apps.filterCategory') }}</span>
+        <button
+          class="btn-ghost text-xs"
+          :class="!cloudCategory && 'bg-ink-100'"
+          @click="setCloudCategory('')"
+        >{{ t('apps.filterAll') }}</button>
+        <button
+          v-for="c in cloudCategories"
+          :key="c.value"
+          class="btn-ghost text-xs"
+          :class="cloudCategory === c.value && 'bg-ink-100'"
+          @click="setCloudCategory(c.value)"
+        >{{ c.label }} ({{ c.count }})</button>
       </div>
 
       <div v-if="cloudError" class="card text-red-600">{{ cloudError }}</div>

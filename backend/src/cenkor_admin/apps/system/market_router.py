@@ -46,6 +46,13 @@ CATALOG_TTL_SECONDS = 60     # 目录内存缓存，避免每次进页面都打�
 # 本实例自身所在的产品轴。store 侧 product 列默认值同为 "cenkor-admin"（无独立常量，
 # 那里是内联字面量）；此处只用于安装时的跨产品校验。
 SELF_PRODUCT = "cenkor-admin"
+# 产品轴标签：目录按 product 做第一级筛选（程序维度）
+PRODUCT_LABELS = {
+    "cenkor-admin": "Cenkor 平台",
+    "cenkormes": "CenkorMES",
+    "lightmes": "LightMES",
+    "cenkor-process": "CenkorProcess",
+}
 
 _CATALOG_CACHE: dict[str, Any] = {"at": 0.0, "items": None}
 
@@ -188,10 +195,13 @@ def _decorate(
     # 老 hub 不带该字段时退回 version —— 缺值即放行，不催升级也不报错。
     latest_version = str(item.get("latest_version") or "") or remote_version
     price = item.get("price")
+    product = item.get("product") or SELF_PRODUCT
 
     return {
         "key": key,
         "name": item.get("name") or (manifest.name if manifest is not None else key),
+        "product": product,
+        "product_label": PRODUCT_LABELS.get(product, product),
         "version": remote_version,
         "latest_version": latest_version,
         "summary": item.get("summary") or item.get("description") or "",
@@ -249,6 +259,7 @@ async def market_status(
 async def market_catalog(
     page: int = Query(1, ge=1),
     page_size: int = Query(24, ge=1, le=100),
+    product: str = Query("", description="产品轴过滤：cenkor-admin / cenkormes / lightmes / cenkor-process；留空=全部"),
     category: str = Query(""),
     q: str = Query(""),
     filter: str = Query("", description="free | paid | installed | update"),
@@ -257,14 +268,31 @@ async def market_catalog(
     db: AsyncSession = Depends(get_db),
     _: Any = Depends(require_permission("rbac:role:write")),
 ):
-    """官方应用目录（实时取官方云 + 本地已装状态）。"""
+    """官方应用目录（实时取官方云 + 本地已装状态）。
+
+    * ``product`` 按产品轴过滤（第一级筛选，前端默认传 cenkor-admin）；
+    * ``categories`` 基于产品过滤后的结果聚合，切换产品时分类选项联动；
+    * ``products`` 基于全量目录聚合各产品应用数，用于渲染产品筛选器。
+    """
     manifests, installed = await _local_state(db)
     raw = await _fetch_catalog(force=refresh)
     all_items = [_decorate(it, manifests, installed) for it in raw]
 
-    # 分类聚合基于全量，不受当前筛选影响
-    cats: dict[str, dict[str, Any]] = {}
+    # 产品聚合基于全量，供前端渲染「程序」筛选器
+    prods: dict[str, dict[str, Any]] = {}
     for it in all_items:
+        p = str(it["product"])
+        entry = prods.setdefault(
+            p, {"value": p, "label": it["product_label"] or p, "count": 0}
+        )
+        entry["count"] += 1
+    products = sorted(prods.values(), key=lambda x: (-x["count"], x["value"]))
+
+    # 先按产品过滤，分类聚合再基于过滤结果（切换产品时分类选项联动）
+    items = [it for it in all_items if it["product"] == product] if product else all_items
+
+    cats: dict[str, dict[str, Any]] = {}
+    for it in items:
         c = str(it["category"])
         entry = cats.setdefault(
             c, {"value": c, "label": it["category_label"] or c, "count": 0}
@@ -272,7 +300,6 @@ async def market_catalog(
         entry["count"] += 1
     categories = sorted(cats.values(), key=lambda x: (-x["count"], x["value"]))
 
-    items = all_items
     if category:
         items = [it for it in items if it["category"] == category]
     if dev_method:
@@ -304,6 +331,7 @@ async def market_catalog(
         "page_size": page_size,
         "hub": _hub_base(),
         "categories": categories,
+        "products": products,
         "stats": {
             "all": len(all_items),
             "free": sum(1 for x in all_items if x["is_free"]),

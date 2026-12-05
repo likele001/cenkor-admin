@@ -1326,6 +1326,63 @@ async def batch_review_submissions(
     }
 
 
+@router.post("/submissions/batch-publish")
+async def batch_publish_submissions(
+    body: dict,
+    db: AsyncSession = Depends(get_db),
+    _: auth_models.User = Depends(_require_any("app.store.publish", "store:review")),
+):
+    """管理员批量上架：把多条已通过(approved)的提交一次性放入对外目录。
+
+    body: ``{ids: [int]}``。逐条处理，仅对 ``approved`` 且包文件存在的提交生效；
+    不存在 / 状态不符 / 包缺失 / 已撤回的记录记入 ``skipped``，不中断其它条目。
+    """
+    ids = body.get("ids") or []
+    try:
+        unique_ids = sorted({int(i) for i in ids})
+    except (TypeError, ValueError):
+        raise HTTPException(400, "ids 必须是提交 id 的整数数组") from None
+    if not unique_ids:
+        raise HTTPException(400, "ids 不能为空")
+
+    rows = (await db.execute(
+        select(store_models.AppSubmission).where(store_models.AppSubmission.id.in_(unique_ids))
+    )).scalars().all()
+    found = {r.id: r for r in rows}
+
+    now = datetime.now(UTC)
+    updated: list[int] = []
+    skipped: list[dict] = []
+    for sid in unique_ids:
+        sub = found.get(sid)
+        if sub is None:
+            skipped.append({"id": sid, "reason": "提交记录不存在"})
+            continue
+        if sub.status != "approved":
+            skipped.append({"id": sid, "reason": f"当前状态为 {sub.status}，非已通过"})
+            continue
+        if not sub.file_path or not os.path.exists(sub.file_path):
+            skipped.append({"id": sid, "reason": "包文件缺失"})
+            continue
+        if sub.yanked_at is not None:
+            skipped.append({"id": sid, "reason": "已撤回上架，请单独重新上架"})
+            continue
+        sub.status = "published"
+        sub.yanked_at = None
+        if sub.published_at is None:
+            sub.published_at = now
+        updated.append(sid)
+        log.info("store.app_published", app=sub.app_key, version=sub.version, product=sub.product)
+
+    await db.commit()
+    return {
+        "updated": len(updated),
+        "ids": updated,
+        "skipped": skipped,
+        "skipped_count": len(skipped),
+    }
+
+
 @router.post("/submissions/{submission_id}/review")
 async def review_submission(
     submission_id: int,

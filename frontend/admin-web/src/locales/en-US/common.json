@@ -434,7 +434,12 @@
     "disabled": "Disabled",
     "confirmDisable": "Disable {key}? Its menus will be hidden and APIs blocked, but all data and role grants are preserved (unlike uninstall).",
     "enableFailed": "Failed to enable",
-    "disableFailed": "Failed to disable"
+    "disableFailed": "Failed to disable",
+    "filterProduct": "Program",
+    "productAll": "All products",
+    "filterCategory": "App type",
+    "batchPublish": "Publish selected",
+    "selectAll": "Select all"
   },
   "audit": {
     "detail": "Details"

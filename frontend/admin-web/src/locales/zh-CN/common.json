@@ -423,7 +423,7 @@
     "saveFailed": "保存失败",
     "tabSubmissions": "提交审核",
     "subPending": "待审核",
-    "subApproved": "待安装",
+    "subApproved": "已通过",
     "subInstalled": "已安装",
     "emptyPending": "暂无数据",
     "author": "作者",
@@ -434,7 +434,12 @@
     "disabled": "已停用",
     "confirmDisable": "确定停用 {key} 吗？停用后菜单隐藏、接口被拦截，但业务数据与角色授权会保留（区别于卸载）。",
     "enableFailed": "启用失败",
-    "disableFailed": "停用失败"
+    "disableFailed": "停用失败",
+    "filterProduct": "程序",
+    "productAll": "全部产品",
+    "filterCategory": "应用类型",
+    "batchPublish": "批量上架",
+    "selectAll": "全选"
   },
   "audit": {
     "detail": "详情"
