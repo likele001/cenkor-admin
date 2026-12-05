@@ -16,7 +16,7 @@
     "llms": "node scripts/gen-llms-txt.mjs"
   },
   "dependencies": {
-    "@unhead/vue": "^2.1.18",
+    "@unhead/vue": "^2.1.19",
     "highlight.js": "^11.12.0",
     "markdown-it": "^14.3.3",
     "pinia": "^2.1.7",
