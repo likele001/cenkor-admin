@@ -17,6 +17,7 @@
 - [后端路由与权限](#后端路由与权限)
 - [内容类型与字段定义](#内容类型与字段定义)
 - [前端：插件机制](#前端插件机制)
+- [CMS 首页装修（home_blocks）](#cms-首页装修-home-blocks)
 - [数据库迁移](#数据库迁移)
 - [打包与安装](#打包与安装)
 - [API 鉴权与跨域](#api-鉴权与跨域)
@@ -860,6 +861,72 @@ unregister_template_api("my_app")
 ```
 
 沙箱明确放行 `Macro` 调用，这是唯一不需要改后端就能「造标签」的方式。
+
+---
+
+## CMS 首页装修（home_blocks）
+
+0.8.0 新增的首页可视化装修。**不建新表、没有迁移**，配置直接存在
+`cms_site_config` 的 `home.blocks` 键里（JSON 数组，最多 20 块）。
+
+### 数据形状
+
+```json
+{
+  "blocks": [
+    {"type": "hero", "data": {"title": "标题", "primary": {"label": "浏览内容", "href": "/article/"}}},
+    {"type": "text", "data": {"title": "一段文字"}}
+  ]
+}
+```
+
+- 允许的类型：`hero` / `features` / `steps` / `stats` / `testimonial` / `faq` /
+  `cta` / `text` / `image` / `list`
+- `normalize()` 会丢掉未知类型和非对象的 `data`，坏一项不会让首页 500
+- 刻意不允许 `html`（管理员粘贴的任意 HTML 会绕过主题样式，也可能带脚本）
+  和 `form`（与 builder 的提交链路耦合）
+
+### 代码位置
+
+| 文件 | 职责 |
+|---|---|
+| `backend/src/cenkor_admin/apps/cms/home_blocks.py` | `ALLOWED` / `normalize` / `load` / `save` / `defaults` |
+| `backend/src/cenkor_admin/apps/cms/home_blocks_router.py` | `GET/PUT /api/v1/cms/home-blocks`、`POST .../reset` |
+| `backend/src/cenkor_admin/apps/cms/public_router.py` | `render_home()` 读取并注入 `home_blocks_html` / `home_blocks_css` |
+| `backend/src/cenkor_admin/apps/builder/renderer.py` | 实际区块渲染，复用落地页的转义与链接协议白名单 |
+| `frontend/admin-web/src/views/cms/HomeBlocksView.vue` | 后台「CMS > 首页装修」页面 |
+
+权限沿用 CMS 站点权限：读 `cms:site:read`，写 `cms:site:write`
+（登记在 `apps/cms/rbac_guard.py`）。
+
+### API
+
+```bash
+# 读当前区块
+curl -H "Authorization: Bearer $TOKEN" \
+  http://127.0.0.1:8002/api/v1/cms/home-blocks
+
+# 整体保存（覆盖式，不做增量合并）
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"blocks":[{"type":"text","data":{"title":"你好"}}]}' \
+  http://127.0.0.1:8002/api/v1/cms/home-blocks
+
+# 恢复默认（按站点名 + SEO 描述生成主视觉 / 卖点 / CTA 三块）
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  http://127.0.0.1:8002/api/v1/cms/home-blocks/reset
+```
+
+保存和恢复默认都会清一次本站首页静态缓存；否则 nginx 会继续出旧页面，
+表现为「后台点了保存、前台没变化」。
+
+### 加一种新区块
+
+1. `home_blocks.ALLOWED` 加类型名
+2. `apps/builder/renderer.py` 补该类型的 HTML 与 CSS（沿用现有的转义和链接校验）
+3. `HomeBlocksView.vue` 的区块选择器、字段编辑和预览补上新类型
+4. 主题不用改：区块 HTML 统一塞进 `page.home_blocks_html`，主题只负责给容器
+
+主题侧怎么接见 [template-guide.md](template-guide.md) 的「首页装修区块」一节。
 
 ---
 

@@ -513,13 +513,14 @@ assets/style.css         全站样式，会被内联进 <style>
 | `theme_name` | str | 当前主题名 |
 | `now` | datetime | 渲染时刻 |
 | `site` | dict | 站点信息，见「数据 API」 |
+| `languages` | list | 已启用语言，元素为 `{code, name, is_default}`；没配过多语言时也会回退成站点 locale 一项，模板里永远非空 |
 | 其余 16 个 | function | 数据 API，见下一节 |
 
 ### `page` 对象
 
 | 字段 | 说明 |
 |---|---|
-| `page.kind` | `article` / `product` / `news` / `case` / `page` |
+| `page.kind` | `article` / `product` / `news` / `case` / `page` / `list` / `home` |
 | `page.title` | 内容标题（不含站点名） |
 | `page.full_title` | `标题 · 站点名`，`<title>` 用这个 |
 | `page.description` | 描述，SEO 与卡片摘要共用 |
@@ -534,6 +535,8 @@ assets/style.css         全站样式，会被内联进 <style>
 | `page.og.image` | 封面绝对地址，可能为空串 |
 | `page.og.video` | 正文里第一个 `<video>` 的地址，没有为空串 |
 | `page.json_ld` | 已序列化的 JSON-LD 字符串，用 `{{ page.json_ld\|safe }}` 放进 `<script type="application/ld+json">` |
+| `page.json_ld_breadcrumb` | 面包屑 JSON-LD（`BreadcrumbList`），详情页才有，可能为空串 |
+| `page.home_blocks_html` / `page.home_blocks_css` | 仅首页：后台「首页装修」渲染好的区块 HTML 与配套 CSS，必须 `\|safe` |
 | `page.published_at` | ISO 时间字符串，可能为 `None` |
 | `page.published_text` | `YYYY-MM-DD`，可能为空串 |
 | `page.updated_at` | ISO 时间字符串，可能为 `None` |
@@ -555,6 +558,7 @@ assets/style.css         全站样式，会被内联进 <style>
 | `item.custom_fields` | 自定义字段字典 |
 | `item.category` | `{id, slug, name, url}` 或 `None` |
 | `item.tags` | 标签**名称**数组，如 `["智能制造", "案例"]`（不是对象） |
+| `item.toc` | 正文目录数组 `{level, id, text}`；`body_html` 里的 h2/h3 已补好 `id`，直接 `#{{ h.id }}` 跳转。标题少于 2 个时为空数组 |
 | `item.published_at` / `item.updated_at` | datetime 或 `None`，配合 `\|date` 过滤 |
 | `item.view_count` | 阅读数 |
 | `item.ai_generated` | bool |
@@ -564,6 +568,70 @@ assets/style.css         全站样式，会被内联进 <style>
 案例有 `content.industry` / `content.desc`。
 
 > **注意**：`item` 里**没有** `status`、`site_id` 这类内部字段以外的敏感数据，也没有 ORM 对象 —— 全是普通 dict。
+
+### 首页装修区块：自定义主题要接住什么
+
+后台「CMS > 首页装修」把首页拆成区块，渲染结果通过两个字段注入（只有首页才有）：
+
+- `page.home_blocks_html`：已渲染的区块 HTML，文本已转义、链接协议已过滤
+- `page.home_blocks_css`：区块配套 CSS，没有区块时为空串
+
+内置主题的做法是在 `layout.html` 的 `<head>` 里输出 CSS，在列表模板开头引入一个片段：
+
+```jinja
+{# layout.html #}
+{% if is_home and page.home_blocks_css %}<style>{{ page.home_blocks_css|safe }}</style>{% endif %}
+
+{# partials/blocks.html #}
+{% if is_home and page.home_blocks_html %}
+<div class="home-blocks">{{ page.home_blocks_html|safe }}</div>
+{% endif %}
+
+{# list.html #}
+{% include "partials/blocks.html" %}
+```
+
+`is_home` 是渲染器注入的布尔值，只在首页为 true。
+
+自定义主题**不接也不影响可用性**：区块配置仍然保存、后台预览仍然可用，只是前台首页不显示，
+下面的内容列表照常渲染。要让自定义主题也支持，只需要照上面加一个片段。
+
+区块类型固定 10 种：`hero` / `features` / `steps` / `stats` / `testimonial` / `faq` /
+`cta` / `text` / `image` / `list`。不支持 `html` 和 `form`，原因见
+[dev_guide.md](dev_guide.md) 的「CMS 首页装修」一节。
+
+### 阅读体验：目录、页脚菜单、暗色模式
+
+0.8.0 起内置主题都带这些能力，自定义主题可以按需接：
+
+| 能力 | 模板里怎么用 |
+|---|---|
+| 正文目录 | `item.toc` 是 `{level, id, text}` 数组，`item.body_html` 里的标题已补好 `id`，用 `#{{ h.id }}` 跳转 |
+| 页脚菜单 | `nav('footer')`，与主导航 `nav('main')` 分开配置 |
+| 多语言切换 | `languages\|length > 1` 时渲染 `?lang=<code>`；`<head>` 里用 `page.canonical` 拼 `hreflang` |
+| 暗色模式 | 纯 CSS `@media (prefers-color-scheme: dark)`，不需要 JS |
+| 移动端菜单 | 纯 CSS checkbox + `:checked ~ .nav`，不依赖脚本 |
+
+目录的最小写法：
+
+```jinja
+{% if item.toc and item.toc|length >= 3 %}
+<nav class="toc">
+  <strong>目录</strong>
+  <ul>
+  {% for h in item.toc %}
+    <li class="toc-l{{ h.level }}"><a href="#{{ h.id }}">{{ h.text }}</a></li>
+  {% endfor %}
+  </ul>
+</nav>
+{% endif %}
+```
+
+RSS 不需要主题单独处理，`<head>` 里加一行自动发现即可（内置主题已经加了）：
+
+```jinja
+<link rel="alternate" type="application/rss+xml" title="{{ page.og.site_name }}" href="{{ base_url }}/rss.xml">
+```
 
 ---
 

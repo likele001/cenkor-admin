@@ -119,6 +119,29 @@ bash scripts/bootstrap-fullstack.sh</code></pre>
       </div>
     </section>
 
+    <section class="section">
+      <div class="container">
+        <div class="deploy-content">
+          <SectionTitle
+            tag="版本升级"
+            title="低版本升级请用全量包"
+            description="增量包只支持相邻版本；0.6.x → 0.8.x 必须用全量核心包"
+          />
+          <div class="code-block">
+            <pre><code>cd /www/wwwroot/admin
+apt-get install -y rsync
+bash scripts/upgrade.sh --url "核心包附件地址" \
+  --python /www/server/pyporject_evn/cenkor/bin/python3</code></pre>
+          </div>
+          <p class="code-note">
+            升级前先手动备份数据库。宝塔托管的项目在执行重启时会被保护脚本拦下，
+            这是正常现象，到面板「网站 → Python 项目 → 重启」即可。
+            完整步骤见 <router-link to="/docs/upgrade">升级指南</router-link>。
+          </p>
+        </div>
+      </div>
+    </section>
+
     <section class="cta-section">
       <div class="container">
         <div class="cta-content">
