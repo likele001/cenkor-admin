@@ -1,12 +1,12 @@
 {
-  "version": "0.8.0",
+  "version": "0.8.1",
   "channel": "stable",
-  "released_at": "2026-12-04",
+  "released_at": "2026-12-05",
   "notes_url": "https://github.com/likele001/cenkor-admin/releases",
   "docker_registry": "ghcr.io/likele001",
   "docker_image": "cenkor-admin",
   "core_pkg_url": "https://github.com/likele001/cenkor-admin/releases/latest",
   "upgrade_docs": "https://github.com/likele001/cenkor-admin/blob/main/docs/upgrade.md",
   "required_platform": ">=0.1.0",
-  "notes": "首页可视化装修（CMS > 首页装修：10 种区块、排序、内嵌预览、保存即生效，不建新表无需迁移）；正文自动目录、面包屑与 Organization 结构化数据、站点 RSS（/rss.xml）、移动端汉堡菜单与暗色模式、多语言 hreflang；修复 TemplateContext._site_config() 未按站点过滤导致的多站点串配置。"
+  "notes": "应用市场新增「程序」两级筛选（Cenkor 平台 / CenkorMES / LightMES / CenkorProcess，应用类型随产品联动）；「已通过」列表支持多选/全选批量上架，逐条校验状态与包文件、不合格项单独列出不中断；提交列表改逐页拉全，修复只加载首页导致「上架一条、总数不变」的假象；上架成功提示应用名与版本；统一产品名写法为 CenkorMES。"
 }
