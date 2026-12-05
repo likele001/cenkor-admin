@@ -9,7 +9,7 @@
 #
 # 用法（不改代码，只换启动参数；需要重启 8002，属线上动作，由你执行）
 # --------------------------------------------------------------------
-#   cd /www/wwwroot/cenkor-admin/backend
+#   cd <项目根>/backend
 #   /www/server/pyporject_evn/cenkor/bin/python -m uvicorn cenkor_admin.main:app \
 #       --host 127.0.0.1 --port 8002 --log-config logconf/hub_logging.yaml
 #   验证（只读，订单号不存在，不产生数据）：
@@ -39,14 +39,14 @@ handlers:
   error_file:
     formatter: default
     class: logging.handlers.RotatingFileHandler
-    filename: /www/wwwroot/cenkor-admin/backend/logs/hub.log
+    filename: logs/hub.log
     maxBytes: 20971520
     backupCount: 7
     encoding: utf-8
   access_file:
     formatter: access
     class: logging.handlers.RotatingFileHandler
-    filename: /www/wwwroot/cenkor-admin/backend/logs/hub_access.log
+    filename: logs/hub_access.log
     maxBytes: 20971520
     backupCount: 7
     encoding: utf-8

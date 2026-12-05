@@ -5,6 +5,11 @@
 #   bash scripts/bootstrap-fullstack.sh --mirror cn       # 强制国内镜像（WSL / 大陆机器）
 #   bash scripts/bootstrap-fullstack.sh --mirror global   # 强制官方源（海外服务器 / CI）
 #
+#   可选：安装时直接预设对外域名（不设则按本机 IP 生成）
+#   PUBLIC_BASE_URL=https://www.example.com \
+#   ADMIN_BASE_URL=https://admin.example.com \
+#     bash scripts/bootstrap-fullstack.sh
+#
 # 做的三件事：
 #   1. 没有 .env 就生成一份（随机密钥 + 自动填本机 IP），并按网络情况写入软件源
 #   2. 构建并启动全部容器：PostgreSQL + Redis + MinIO + 后端 + Celery + 三个前端
@@ -36,6 +41,11 @@ usage() {
 真实 wheel 只有 200 KB/s 的源确实存在，只看首字节会选中最慢的那个。
 国内 / WSL2 构建慢到 30 kB/s 量级时，用 --mirror cn。
 显式传 --mirror 时会同步改写已存在 .env 的软件源三行，不用手工编辑。
+
+可选环境变量（有域名时建议直接预设，避免装完仍是 localhost / 本机 IP）：
+  PUBLIC_BASE_URL=https://www.example.com \
+  ADMIN_BASE_URL=https://admin.example.com \
+    bash scripts/bootstrap-fullstack.sh
 EOF
 }
 
@@ -308,6 +318,7 @@ else
     /^#SECRET_KEY=/          { print "SECRET_KEY=" sk; next }
     /^PUBLIC_BASE_URL=/      { if (ip != "") print "PUBLIC_BASE_URL=http://" ip ":5185"; else print; next }
     /^CORS_ORIGINS=/         { if (ip != "") print "CORS_ORIGINS=http://" ip ":5185,http://" ip ":5192,http://" ip ":5175"; else print; next }
+    /^FEISHU_REDIRECT_URI=/  { if (ip != "") print "FEISHU_REDIRECT_URI=http://" ip ":5185/auth/feishu/callback"; else print; next }
     /^#?APT_MIRROR=/         { if (mm == "on") print "APT_MIRROR=" mapt; else print "#APT_MIRROR=" mapt; next }
     /^#?PIP_INDEX_URL=/      { if (mm == "on") print "PIP_INDEX_URL=" mpip; else print "#PIP_INDEX_URL=" mpip; next }
     /^#?NPM_REGISTRY=/       { if (mm == "on") print "NPM_REGISTRY=" mnpm; else print "#NPM_REGISTRY=" mnpm; next }
@@ -320,6 +331,14 @@ else
   if [ "$MIRROR_ENV_STATE" = "on" ]; then
     say "已在 .env 中启用国内镜像（$MK_NAME）"
   fi
+fi
+
+# 可选：用环境变量预设对外域名（对已存在的 .env 也生效，可重复执行）
+if [ -n "${PUBLIC_BASE_URL:-}" ]; then
+  say "按预设域名写入 .env：$PUBLIC_BASE_URL"
+  bash scripts/set-site-domain.sh --env .env \
+    --public "$PUBLIC_BASE_URL" \
+    --admin "${ADMIN_BASE_URL:-$PUBLIC_BASE_URL}"
 fi
 
 env_get() {

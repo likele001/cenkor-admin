@@ -8,10 +8,10 @@ Cenkor Admin 文档目录。按用途选择。
 |------|------|
 | [**deploy.md**](deploy.md) | **部署方案（权威）** —— 架构拓扑 · 端口台账 · 配置五落点与优先级 · 依赖服务 · 发布 · 验证 · 备份回滚 · 排障手册 |
 | [**nginx_proxy_rewrite.md**](nginx_proxy_rewrite.md) | **宝塔 Nginx 反代与伪静态配置说明** —— 什么时候反代 · 各站反代代码 · 伪静态 SPA 回退代码 · 排除清单同步 · 变更 SOP · 验证与故障速查 |
-| [**dev_guide.md**](dev_guide.md) | **开发者指南** —— 创建 App、字段定义、模板开发 |
+| [**dev_guide.md**](dev_guide.md) | **开发者指南** —— 创建 App、字段定义、模板开发、CMS 首页装修 |
 | [**migrations.md**](migrations.md) | **数据库迁移规则（必读）** —— 公开链 / 闭源链、挂载点、新增迁移顺序、事故与排查 |
 | [**template/**](template/index.md) | **模板标签参考** —— 总览 · 全量速查 · 内容 / 结构 / 站点配置 / 评论表单 / 自定义开发（仿 iCMS 参考手册式分页） |
-| [**template-guide.md**](template-guide.md) | **站点主题模板开发（教程）** —— 目录约定 · 页面上下文 · 16 个数据 API · 过滤器 · 自定义标签（macro / App 注册）· 沙箱边界 · 导入导出 · 排错 · 上架与商业化 |
+| [**template-guide.md**](template-guide.md) | **站点主题模板开发（教程）** —— 目录约定 · 页面上下文 · 16 个数据 API · 过滤器 · 自定义标签（macro / App 注册）· 首页装修 / 目录 / 暗色 / 多语言接入 · 沙箱边界 · 导入导出 · 排错 · 上架与商业化 |
 | [**theme-market.md**](theme-market.md) | **模板市场** —— 站长安装主题 · 开发者上架 · 定价抽成 · 授权码 · 开发者结算 |
 | [**apps/development_guide.md**](apps/development_guide.md) | 应用开发规范（结构 / 字段类型 / 路由 / 迁移 / 打包 / 安全） |
 | [**apps/market_ai_extensions.md**](apps/market_ai_extensions.md) | AI 体系扩展应用上架说明（cenkormes 首批三包：清单 / 发布链路 / 商店取数 / 边界） |
@@ -108,3 +108,4 @@ Cenkor Admin 文档目录。按用途选择。
 | `scripts/check-migration-graph.py` | 迁移图自检（断链 / 重复 / head 数量） | [migrations.md](migrations.md) |
 | `scripts/check-doc-facts.py` | **文档事实自检**（md 里的表名 / 前端路由 / API 前缀 对代码与库核一遍） | 本文档 |
 | `scripts/setup-domain.sh` | 域名与证书辅助 | [domain_setup.md](domain_setup.md) |
+| `scripts/set-site-domain.sh` | 安装后修正对外域名（`PUBLIC_BASE_URL` / `CORS_ORIGINS` / 飞书回调） | [upgrade.md](upgrade.md) |

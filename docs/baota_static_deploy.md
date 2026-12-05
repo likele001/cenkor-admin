@@ -837,12 +837,13 @@ curl -s http://127.0.0.1:8002/api/health
   --log-config /www/wwwroot/admin/backend/logconf/hub_logging.yaml
 ```
 
-> 该 yaml 里的 `filename` 写死成了 `/www/wwwroot/cenkor-admin/backend/logs/...`（开发机路径）。
-> 新服务器先替换并建目录，否则 FileHandler 建不了文件、进程直接起不来：
+> 该 yaml 的 `filename` 使用相对路径 `logs/...`，相对于 uvicorn 进程的工作目录。
+> 宝塔与仓库脚本都会在 `backend/` 下启动，日志因此落在 `backend/logs/`。
+> 若换到别的工作目录启动，需自行改成绝对路径。无论哪种方式，先确保目录存在且 www 可写，
+> 否则 FileHandler 建不了文件、进程直接起不来：
 >
 > ```bash
 > cd /www/wwwroot/admin/backend
-> sed -i 's#/www/wwwroot/cenkor-admin/backend#/www/wwwroot/admin/backend#g' logconf/hub_logging.yaml
 > mkdir -p logs && chown www:www logs
 > ```
 

@@ -771,6 +771,7 @@ tail -50 /www/wwwlogs/python/cenkor/error.log | grep -iE 'error|refused|timeout'
 `scripts/build-frontends.sh` 之所以强调「留空走同域」，就是为了避开这个坑（见 §6.2）。
 
 > 真要改：在 `CORS_ORIGINS` 里补三个域名，**并同时改宝塔 `env_list`**（它优先级更高，见 §4.2）。
+> 换服务器 / 换域名时三行一起改更省事：`bash scripts/set-site-domain.sh --public https://新主站 --admin https://新后台`（见 [upgrade.md](upgrade.md) §B-5）。
 
 ### 10.6 `dev.cenkor.cn` 的 `/api/` 反代（**已确认存在**）
 

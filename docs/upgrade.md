@@ -119,6 +119,93 @@ git fetch
 
 实现：`backend/src/cenkor_admin/apps/system/upgrade_service.py`。
 
+### B-4. 跨大版本升级（0.6.x → 0.8.x 实测清单）
+
+增量包只支持**相邻版本**（例如 `0.7.2 → 0.8.0`）。0.6.1 既没有 `--patch` 参数，
+版本门禁也过不了，必须用全量核心包：
+
+```bash
+cd /www/wwwroot/admin
+bash scripts/upgrade.sh --url "<核心包地址>" \
+  --python /www/server/pyporject_evn/cenkor/bin/python3
+```
+
+> 0.8.0 及更早的 `upgrade.sh` 有五个坑（0.8.0 升级实测踩中）：
+> 无 rsync 时用 `cp` 回退，把正在执行的 `scripts/upgrade.sh` 一起覆盖，bash 读到
+> 截断内容报 `unexpected EOF while looking for matching '"'`；`pg_dump` 不在 PATH，
+> 备份只生成 20 字节空文件；只读根目录 `.env`，连到不存在的 5433；宝塔托管下
+> `restart-backend-host.sh` 退出 2，脚本直接中止；健康检查只看 200、不校验版本。
+>
+> 仓库最新脚本已修复：启动时先把自身复制到 `/tmp` 再执行；备份读 `backend/.env`
+> 的 `DATABASE_URL`，自动探测 `/www/server/pgsql/bin/pg_dump`，空/无效备份直接中止；
+> 无 rsync 时改用 tar 整包覆盖；宝塔托管时给出面板重启提示而不中止；
+> 健康检查断言 `version == 目标版本`。
+
+升级 0.6.x 这类自带旧脚本的版本时，建议先手动备份一次（新脚本也会自动备份）：
+
+```bash
+mkdir -p /www/backup/cenkor-admin
+E=backend/.env
+PGPASSWORD=$(grep -m1 '^POSTGRES_PASSWORD=' $E | cut -d= -f2-) \
+  /www/server/pgsql/bin/pg_dump -h 127.0.0.1 -p 5432 \
+  -U "$(grep -m1 '^POSTGRES_USER=' $E | cut -d= -f2-)" \
+  "$(grep -m1 '^POSTGRES_DB=' $E | cut -d= -f2-)" \
+  | gzip > /www/backup/cenkor-admin/pg_before_$(date +%Y%m%d_%H%M%S).sql.gz
+
+gzip -t /www/backup/cenkor-admin/pg_before_*.sql.gz   # 能解压才算成功
+```
+
+预期现象：
+
+- 未装 rsync 时脚本会提示改用 tar 覆盖。建议仍执行
+  `apt-get update && apt-get install -y rsync`，否则旧版本已删除的文件会残留。
+- 重启阶段若打印「检测到宝塔 Python 项目托管」，脚本**不会中止**：代码与迁移已生效。
+  到面板「网站 → Python 项目 → 重启」，等 10~60 秒让宝塔自愈。
+- 旧版本脚本不会补新增 `.env` 键。重启前对照新版 `.env.example` / `backend/.env.example`，
+  把缺的补上（0.8.0 常见缺项：`BACKEND_HOST_PORT`、`HTTP_PORT`、`HTTPS_PORT`、
+  `MARKET_HUB_URL`、SMTP 若干项）。
+
+验证：
+
+```bash
+cat backend/src/cenkor_admin/VERSION       # 0.8.0
+curl -s http://127.0.0.1:8002/api/health   # version 应为 0.8.0
+```
+
+### B-5. 升级后修正对外域名
+
+`.env` 里的 `CORS_ORIGINS` / `PUBLIC_BASE_URL` / `FEISHU_REDIRECT_URI` 常残留
+上一台服务器或 localhost，导致前台 canonical、图片公网地址、飞书回调和跨域白名单全指错。
+
+```bash
+# 只改这三行，自动备份，自动查找 backend/.env / .env / .env.prod
+bash scripts/set-site-domain.sh \
+  --public https://www.example.com \
+  --admin  https://admin.example.com
+```
+
+不传 `--admin` 时与 `--public` 相同。`PUBLIC_BASE_URL` 要写**公网主站**域名，
+不是后台域名。
+
+> `set-site-domain.sh` 是 0.8.0 之后新增的仓库脚本，随下一版核心包发布。
+> 当前版本没有它时，直接改 `backend/.env`：
+>
+> ```bash
+> sed -i 's|^PUBLIC_BASE_URL=.*|PUBLIC_BASE_URL=https://www.example.com|' backend/.env
+> sed -i 's|^CORS_ORIGINS=.*|CORS_ORIGINS=https://admin.example.com,https://www.example.com|' backend/.env
+> sed -i 's|^FEISHU_REDIRECT_URI=.*|FEISHU_REDIRECT_URI=https://admin.example.com/auth/feishu/callback|' backend/.env
+> ```
+
+改完重启，访问前台确认 `<link rel="canonical">` 已经是新域名。
+
+全新安装可以在 bootstrap 时直接预设，避免装完再改：
+
+```bash
+PUBLIC_BASE_URL=https://www.example.com \
+ADMIN_BASE_URL=https://admin.example.com \
+  bash scripts/bootstrap-fullstack.sh
+```
+
 ### C. 手动升级（进阶）
 
 ```bash

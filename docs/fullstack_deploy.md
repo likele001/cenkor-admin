@@ -55,6 +55,16 @@ bash scripts/bootstrap-fullstack.sh
 脚本会生成 `.env`，自动填入随机的 `POSTGRES_PASSWORD` / `MINIO_ROOT_PASSWORD` / `SECRET_KEY`
 （权限 600），并把 `PUBLIC_BASE_URL`、`CORS_ORIGINS` 指向本机 IP，无需手工编辑。
 
+有域名时建议安装时就预设，避免装完再改：
+
+```bash
+PUBLIC_BASE_URL=https://www.example.com \
+ADMIN_BASE_URL=https://admin.example.com \
+  bash scripts/bootstrap-fullstack.sh
+```
+
+`PUBLIC_BASE_URL` 是公网主站，`ADMIN_BASE_URL` 是后台；不传 `ADMIN_BASE_URL` 时与主站相同。
+
 **想手动指定**时：
 
 ```bash

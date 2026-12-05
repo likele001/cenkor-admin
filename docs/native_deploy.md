@@ -32,6 +32,8 @@ bash scripts/gen-secrets.sh
 
 # 2. 编辑 .env.prod：DATABASE_URL / REDIS_URL 指向宿主机服务
 #    例：DATABASE_URL=postgresql+asyncpg://cenkor:xxx@127.0.0.1:5432/cenkor
+#    同时确认对外域名三行（PUBLIC_BASE_URL / CORS_ORIGINS / FEISHU_REDIRECT_URI），
+#    可一次改好：bash scripts/set-site-domain.sh --public https://api.example.com --admin https://admin.example.com
 
 # 3. 一键安装（需 root）
 sudo bash scripts/install-native.sh
