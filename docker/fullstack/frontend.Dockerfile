@@ -8,8 +8,17 @@ ARG FRONTEND
 ARG NPM_REGISTRY=https://registry.npmjs.org
 WORKDIR /repo/frontend/$FRONTEND
 COPY frontend/$FRONTEND/package.json frontend/$FRONTEND/package-lock.json* ./
+# 这里的 package-lock.json* 是「子 workspace 的」lock：monorepo 只有根 lock，
+# 所以本目录一般没有 lock，实际走下面的 npm install 分支，每次按 semver 重新解析。
+# 两点约束（v0.8.1 镜像构建失败后补）：
+#   1) 走 install 时必须 --prefer-online：Actions 会把 /root/.npm 缓存持久化，
+#      里面的 packument 可能是几天前的（vue-tsc 3.4.0 当时还没发布），
+#      过期缓存会让 npm 报「No matching version found」，与 registry 实际状态不符。
+#   2) devDependencies 里的构建期依赖（vue-tsc / typescript）在 package.json 里写成
+#      精确版本，不允许 ^ 漂移到刚发布、依赖链尚不完整的上游版本。
 RUN --mount=type=cache,target=/root/.npm,sharing=locked \
-    if [ -f package-lock.json ]; then npm ci --registry="$NPM_REGISTRY"; else npm install --registry="$NPM_REGISTRY"; fi
+    if [ -f package-lock.json ]; then npm ci --registry="$NPM_REGISTRY"; \
+    else npm install --registry="$NPM_REGISTRY" --prefer-online --no-audit --no-fund; fi
 
 COPY frontend/$FRONTEND/ ./
 # 兄弟目录：供 ../../design-tokens/tokens.css 等相对路径解析
