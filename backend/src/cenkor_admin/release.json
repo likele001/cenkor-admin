@@ -1,12 +1,12 @@
 {
-  "version": "0.8.1",
+  "version": "0.8.2",
   "channel": "stable",
-  "released_at": "2026-12-05",
+  "released_at": "2026-12-06",
   "notes_url": "https://github.com/likele001/cenkor-admin/releases",
   "docker_registry": "ghcr.io/likele001",
   "docker_image": "cenkor-admin",
   "core_pkg_url": "https://github.com/likele001/cenkor-admin/releases/latest",
   "upgrade_docs": "https://github.com/likele001/cenkor-admin/blob/main/docs/upgrade.md",
   "required_platform": ">=0.1.0",
-  "notes": "应用市场新增「程序」两级筛选（Cenkor 平台 / CenkorMES / LightMES / CenkorProcess，应用类型随产品联动）；「已通过」列表支持多选/全选批量上架，逐条校验状态与包文件、不合格项单独列出不中断；提交列表改逐页拉全，修复只加载首页导致「上架一条、总数不变」的假象；上架成功提示应用名与版本；统一产品名写法为 CenkorMES。"
+  "notes": "主题商店支持直接安装与卸载（卸载前校验主题是否正在生效，生效中拒绝并提示先切换）；主题的安装、卸载、已装与可升级状态全部按当前站点计算，切换站点后商店自动刷新，分站可各装不同主题；修复多站点装同一主题后商店接口 500；CMS 页面改为 no-cache，切主题立即生效；应用图标名归一为表情符号。"
 }
