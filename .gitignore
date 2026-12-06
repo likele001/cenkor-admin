@@ -216,3 +216,5 @@ backend/src/cenkor_admin/static/apps/monitor/
 # 本地已 clone 的文件保留，私有部署照常构建；开源 checkout 里不存在。
 frontend/portal-web/
 /.trae/
+# 主题模板工作区（静态预览、主题源码、打包 zip）：仅本地使用，不进 git。
+www/

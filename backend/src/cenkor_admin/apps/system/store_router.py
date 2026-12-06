@@ -31,6 +31,7 @@ from cenkor_admin.apps.system.versioning import ver_gt, ver_tuple
 from cenkor_admin.core import hooks
 from cenkor_admin.core.db import get_db
 from cenkor_admin.core.security import decode_token
+from cenkor_admin.core.site_scope import current_site_id
 from cenkor_admin.core.storage import s3
 
 log = structlog.get_logger()
@@ -411,6 +412,37 @@ async def _installed_map(db: AsyncSession) -> dict[str, str]:
     return dict(rows)
 
 
+async def _installed_theme_map(db: AsyncSession, site_id: int) -> dict[str, str]:
+    """该站点已安装主题：{theme: version}（版本取自 cms_templates 中的 theme.json）
+
+    主题是**按站点**装的：A 站装了某主题不代表 B 站装了，所以必须带 site_id 过滤。
+    """
+    from cenkor_admin.apps.cms import models as cms_models
+
+    rows = (
+        await db.execute(
+            select(cms_models.CmsTemplate.theme, cms_models.CmsTemplate.content)
+            .where(
+                cms_models.CmsTemplate.path == "theme.json",
+                cms_models.CmsTemplate.site_id == site_id,
+            )
+        )
+    ).all()
+    installed: dict[str, str] = {}
+    for theme, content in rows:
+        try:
+            data = json.loads(content) if content else {}
+        except (TypeError, ValueError):
+            continue
+        version = str(data.get("version") or "")
+        if not version:
+            continue
+        current = installed.get(theme)
+        if current is None or ver_tuple(version) > ver_tuple(current):
+            installed[theme] = version
+    return installed
+
+
 async def _get_intro(db: AsyncSession, product: str, app_key: str):
     """按 (product, app_key) 取应用富介绍旁表记录（可能为 None）。"""
     return (await db.execute(
@@ -472,6 +504,7 @@ async def public_store_apps(
     picks = [max(g, key=lambda r: _ver_key(r[0])) for g in grouped.values()]
 
     installed = await _installed_map(db)
+    installed_themes = await _installed_theme_map(db, current_site_id() or 1)
     # 批量取价格视图（跨源码边界桥）：未装 commerce 时为空 dict ——
     # 商店照常返回，只是不带价格，接口不会因缺定价模块而失败。
     prices = await pricing_bridge.price_map(db, [s.app_key for s, _ in picks])
@@ -482,7 +515,12 @@ async def public_store_apps(
         manifest = _manifest_dict(s.manifest_data)
         showcase = SHOWCASE.get(s.app_key, {})
         intro = intros.get((s.product, s.app_key))
-        installed_version = installed.get(s.app_key)
+        # 主题装在 cms_templates，应用装在 platform_apps，两套已装状态分开取
+        installed_version = (
+            installed_themes.get(s.app_key)
+            if (s.dev_method or "") == "theme"
+            else installed.get(s.app_key)
+        )
         versions = [
             {
                 "version": r[0].version,
@@ -1606,6 +1644,52 @@ async def install_submission(
     # 检查 ZIP 文件存在
     if not sub.file_path or not os.path.exists(sub.file_path):
         raise HTTPException(400, "ZIP 文件不存在，请重新上传")
+
+    # 主题按当前站点安装（分站各装各的，互不影响）；应用仍装到平台全局。
+    site_id = current_site_id() or 1
+
+    # 主题模板包：目标是 cms_templates，不是 apps 目录。
+    # 商店里点「安装」时若走应用安装链路会报「ZIP 包缺少 manifest.py」。
+    if sub.dev_method == "theme":
+        from cenkor_admin.apps.cms import theme_install as _ti
+        from cenkor_admin.apps.cms import theme_package as _tp
+
+        try:
+            raw = Path(sub.file_path).read_bytes()
+            raw_files, too_big = _ti.unzip_theme_package(raw)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(400, f"主题包读取失败：{exc}") from exc
+
+        check = _tp.validate_package(raw_files, expected_key=sub.app_key, require_manifest=True)
+        errors = too_big + check.errors
+        if errors:
+            raise HTTPException(
+                400,
+                {
+                    "message": f"{len(errors)} 个文件未通过校验，已整体拒绝",
+                    "errors": errors,
+                    "warnings": check.warnings,
+                },
+            )
+        result = await _ti.install_theme_files(
+            db, site_id=site_id, theme=sub.app_key, files=dict(check.files), overwrite=True
+        )
+        log.info(
+            "store.theme_installed",
+            app_key=sub.app_key,
+            version=sub.version,
+            written=result.get("written"),
+        )
+        return {
+            "ok": True,
+            "app_key": sub.app_key,
+            "version": sub.version,
+            "mode": "theme",
+            "site_id": site_id,
+            "written": result.get("written"),
+            "skipped": result.get("skipped"),
+            "warnings": check.warnings,
+        }
 
     # 解压到 apps 目录（兼容 ZIP 根目录或单层子目录打包）
     _guard_against_shadowed_source(sub.app_key)

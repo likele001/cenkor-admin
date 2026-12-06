@@ -1885,7 +1885,8 @@ async def _serve_product_list(
     )
     return csp.html_response(
         await render_page(model, site_id=site_id, base=base),
-        headers={"Cache-Control": "public, max-age=120"},
+        # 页面 HTML 不缓存：切换主题/模板后必须立即可见
+        headers={"Cache-Control": "no-cache"},
     )
 
 
@@ -2093,7 +2094,7 @@ async def _serve_list_page(
         pagination=pg,
         tpl=cat_tpl,
     )
-    headers = {"Cache-Control": "public, max-age=120"}
+    headers = {"Cache-Control": "no-cache"}
     if kw:
         # 搜索结果页是无限薄内容，被收录只会稀释站点权重
         headers["X-Robots-Tag"] = "noindex, follow"
@@ -2179,7 +2180,7 @@ async def render_home(
         model["home_blocks_css"] = builder_renderer.blocks_css()
     return csp.html_response(
         await render_page(model, site_id=site_id, base=base),
-        headers={"Cache-Control": "public, max-age=120"},
+        headers={"Cache-Control": "no-cache"},
     )
 
 
@@ -2421,8 +2422,8 @@ async def _serve_public_page(
         )
     resp = csp.html_response(
         html,
-        # 内容更新要能反映到爬虫，5 分钟足够；再长会被 AI 索引成旧版
-        headers={"Cache-Control": "public, max-age=300"},
+        # 详情页不缓存：切换主题/模板后必须立即可见
+        headers={"Cache-Control": "no-cache"},
     )
     if ab_test is not None:
         resp.set_cookie(

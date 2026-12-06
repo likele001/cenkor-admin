@@ -19,12 +19,13 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cenkor_admin.api.deps import require_permission
 from cenkor_admin.apps.cms import builtin_theme, models, theme_package
 from cenkor_admin.core.db import get_db
+from cenkor_admin.core.site_scope import current_site_id
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -122,7 +123,8 @@ async def theme_market_install(
 
     app_key = str(body.get("app_key") or body.get("key") or "").strip()
     license_key = str(body.get("license_key") or "").strip()
-    site_id = int(body.get("site_id") or 1)
+    # body 未指定时跟随当前站点（顶栏站点切换器 / X-Site-Id 头）
+    site_id = int(body.get("site_id") or 0) or (current_site_id() or 1)
     activate = bool(body.get("activate", False))
 
     if not app_key:
@@ -203,6 +205,41 @@ async def theme_market_install(
             "settings_count": len(manifest.settings) if manifest else 0,
         },
     }
+
+
+@router.post("/theme-market/uninstall")
+async def theme_market_uninstall(
+    body: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+    _: Any = Depends(require_permission("cms:site:write")),
+):
+    """卸载已安装主题：删除 cms_templates 中该主题的全部文件。
+
+    正在生效的主题不允许直接卸载，需先在「站点配置」切换到其他主题。
+    """
+    app_key = str(body.get("app_key") or body.get("key") or "").strip()
+    # body 未指定时跟随当前站点，不再默认主站
+    site_id = int(body.get("site_id") or 0) or (current_site_id() or 1)
+    if not app_key:
+        raise HTTPException(400, "app_key 必填")
+
+    site = (await db.execute(
+        select(models.Site).where(models.Site.id == site_id)
+    )).scalars().first()
+    active = str((site.settings or {}).get("cms.theme") or "") if site else ""
+    if active == app_key:
+        raise HTTPException(400, "该主题正在使用中，请先在「站点配置」切换到其他主题再卸载")
+
+    result = await db.execute(
+        delete(models.CmsTemplate).where(
+            models.CmsTemplate.site_id == site_id,
+            models.CmsTemplate.theme == app_key,
+        )
+    )
+    if not result.rowcount:
+        raise HTTPException(404, "该主题未安装")
+    await db.commit()
+    return {"ok": True, "app_key": app_key, "site_id": site_id, "deleted": result.rowcount}
 
 
 @router.get("/theme-market/installed")

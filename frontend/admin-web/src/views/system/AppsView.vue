@@ -4,6 +4,8 @@ const { t } = useI18n()
 import { ref, onMounted, onBeforeUnmount, computed } from 'vue'
 import { api } from '@/lib/api'
 import { productLabel, devMethodLabel, PRODUCT_KEYS } from '@/lib/products'
+import { appIconText } from '@/lib/appIcons'
+import { getSiteId, onSiteChange } from '@/lib/site'
 
 interface AppItem {
   key: string
@@ -75,6 +77,10 @@ interface StoreApp {
   author: string
   download_count: number
   updated_at?: string | null
+  dev_method?: string
+  installed?: boolean
+  installed_version?: string | null
+  has_update?: boolean
 }
 
 const apps = ref<AppItem[]>([])
@@ -429,7 +435,10 @@ async function batchPublish() {
 async function installSubmission(id: number) {
   acting.value = `install-${id}`
   try {
-    await api.post(`/api/v1/store/submissions/${id}/install`)
+    const { data } = await api.post(`/api/v1/store/submissions/${id}/install`)
+    if (data?.mode === 'theme') {
+      alert(`主题「${data.app_key}」已安装到站点 #${data.site_id ?? 1}，请到 CMS → 站点配置中切换生效主题`)
+    }
     await loadPending()
   } catch (e: any) {
     alert(e?.response?.data?.detail || '安装失败')
@@ -447,6 +456,28 @@ async function storeInstall(app: StoreApp) {
     return
   }
   await installSubmission(app.id)
+  await loadStore()
+}
+
+/** 商店卸载：主题删 cms_templates，应用走系统卸载 */
+async function storeUninstall(app: StoreApp) {
+  if (!confirm(t('apps.confirmUninstall', { key: app.key }))) return
+  acting.value = app.key
+  try {
+    if (app.dev_method === 'theme') {
+      await api.post('/api/v1/cms/theme-market/uninstall', {
+        app_key: app.key,
+        site_id: getSiteId() ?? undefined,
+      })
+    } else {
+      await api.post(`/api/v1/system/apps/${app.key}/uninstall`)
+    }
+    await Promise.all([load(), loadStore()])
+  } catch (e: any) {
+    alert(e?.response?.data?.detail || t('apps.uninstallFailed'))
+  } finally {
+    acting.value = null
+  }
 }
 
 async function loadStore() {
@@ -785,7 +816,11 @@ function cloudListPriceText(app: CloudApp): string {
   return parseFloat(lp) > 0 ? `¥${lp}` : ''
 }
 
-onBeforeUnmount(() => stopBindPolling())
+let offSiteChange: (() => void) | null = null
+onBeforeUnmount(() => {
+  stopBindPolling()
+  offSiteChange?.()
+})
 
 
 onMounted(() => {
@@ -793,6 +828,10 @@ onMounted(() => {
   loadPending()
   loadStore()
   loadCloudStatus()
+  // 顶栏切换站点后，主题的「已装 / 可升级」状态要按新站点重取
+  offSiteChange = onSiteChange(() => {
+    void loadStore()
+  })
 })
 
 // 应用管理列表：含「未安装」（代码已存在但被卸载、或从未安装）——未安装项提供安装入口
@@ -830,7 +869,9 @@ const storeApps = computed(() => {
 
 type StoreState = 'installed' | 'upgradable' | 'installable'
 function storeState(app: StoreApp): StoreState {
-  const cur = installedMap.value.get(app.key)
+  // 主题的已装状态来自 cms_templates（后端 installed_version），
+  // 应用的已装状态仍在 platform_apps（installedMap）。
+  const cur = app.installed_version || installedMap.value.get(app.key)
   if (!cur) return 'installable'
   return cur === app.version ? 'installed' : 'upgradable'
 }
@@ -914,7 +955,7 @@ function categoryLabel(c: string): string {
       >{{ t('apps.groupBusiness') }}</h3>
       <div class="card">
         <div class="flex items-start gap-3">
-          <span class="text-2xl">{{ app.icon }}</span>
+          <span class="text-2xl">{{ appIconText(app.icon) }}</span>
           <div class="flex-1 min-w-0">
             <div class="flex items-center gap-2">
               <h3 class="font-semibold">{{ app.name }}</h3>
@@ -1032,7 +1073,7 @@ function categoryLabel(c: string): string {
       </div>
       <div v-for="app in storeApps" v-if="activeTab === 'store'" :key="app.key" class="card">
         <div class="flex items-start gap-3">
-          <span class="text-2xl">{{ app.icon }}</span>
+          <span class="text-2xl">{{ appIconText(app.icon) }}</span>
           <div class="flex-1 min-w-0">
             <div class="flex items-center gap-2 flex-wrap">
               <h3 class="font-semibold">{{ app.name }}</h3>
@@ -1064,7 +1105,7 @@ function categoryLabel(c: string): string {
             v-else
             class="btn-ghost text-sm text-red-600"
             :disabled="acting === app.key"
-            @click="uninstall(app.key)"
+            @click="storeUninstall(app)"
           >{{ t('apps.uninstall') }}</button>
           <button
             class="btn-ghost text-sm"
@@ -1075,8 +1116,8 @@ function categoryLabel(c: string): string {
           <div class="flex flex-wrap gap-4 text-xs text-ink-500">
             <span>{{ t('apps.category') }}: <code class="bg-ink-50 px-1 rounded">{{ app.category }}</code></span>
             <span>{{ t('apps.downloads') }}: {{ app.download_count }}</span>
-            <span v-if="installedMap.get(app.key)">
-              {{ t('apps.installedVersion') }}: <code class="bg-ink-50 px-1 rounded">{{ installedMap.get(app.key) }}</code>
+            <span v-if="app.installed_version || installedMap.get(app.key)">
+              {{ t('apps.installedVersion') }}: <code class="bg-ink-50 px-1 rounded">{{ app.installed_version || installedMap.get(app.key) }}</code>
             </span>
           </div>
           <p class="text-xs text-ink-400">{{ t('apps.packageHint') }}</p>
@@ -1322,7 +1363,7 @@ function categoryLabel(c: string): string {
 
       <div v-for="app in cloudApps" :key="app.app_key" class="card">
         <div class="flex items-start gap-3">
-          <span class="text-2xl">{{ app.icon || '📦' }}</span>
+          <span class="text-2xl">{{ appIconText(app.icon) }}</span>
           <div class="flex-1 min-w-0">
             <div class="flex items-center gap-2 flex-wrap">
               <h3 class="font-semibold">{{ app.name }}</h3>
