@@ -10,6 +10,7 @@ interface Entry {
   title: string; content: Record<string, any>; custom_fields: Record<string, any>
   category_id: number | null; status: string; author_id: number | null
   published_at: string | null; sort: number; view_count: number
+  is_top: boolean; is_recommended: boolean; public_url?: string
   /** 定时发布：UTC ISO；有值且未来 = 已通过审核、等排期 */
   scheduled_at?: string | null
   created_at: string; updated_at: string
@@ -126,6 +127,13 @@ function editEntry(e: Entry) {
   router.push({ name: 'cms-entry-edit', params: { id: e.id }, query: { ct: selectedCtKey.value } })
 }
 
+/** 列表缩略图：优先 OG 图，其次正文封面图 */
+function coverOf(e: Entry): string {
+  const seo = (e.seo || {}) as Record<string, any>
+  const content = (e.content || {}) as Record<string, any>
+  return seo.og_image || content.cover_image || ''
+}
+
 // ---- 发布工作流（M2·P1 2.4）----
 async function submitReview(e: Entry) {
   await api.post(`/api/v1/cms/entries/${e.id}/submit-review`)
@@ -222,18 +230,36 @@ const STATUS_META: Record<string, { label: string; cls: string }> = {
   approved: { label: '已通过', cls: 'bg-purple-50 text-purple-700' },
 }
 
-async function batchAction(action: 'delete' | 'publish' | 'draft' | 'archive') {
+async function batchAction(action: 'delete' | 'publish' | 'draft' | 'archive' | 'top' | 'untop' | 'recommend' | 'unrecommend') {
   if (!selected.value.length) return
   const statusMap: Record<string, string> = { publish: 'published', draft: 'draft', archive: 'archived' }
+  const flagMap: Record<string, Record<string, boolean>> = {
+    top: { is_top: true }, untop: { is_top: false },
+    recommend: { is_recommended: true }, unrecommend: { is_recommended: false },
+  }
   try {
     if (action === 'delete') {
+      if (!confirm(`确定删除选中的 ${selected.value.length} 条内容吗？`)) return
       await api.post('/api/v1/cms/entries/batch-delete', { ids: selected.value })
+    } else if (flagMap[action]) {
+      await api.post('/api/v1/cms/entries/batch-status', { ids: selected.value, ...flagMap[action] })
     } else {
       await api.post('/api/v1/cms/entries/batch-status', { ids: selected.value, status: statusMap[action] })
     }
     await loadEntries()
   } catch (e: any) {
     alert(e?.response?.data?.detail || t("entryList.操作失败"))
+  }
+}
+
+/** 单条切换置顶 / 推荐 */
+async function toggleFlag(e: Entry, key: 'is_top' | 'is_recommended') {
+  const next = !e[key]
+  try {
+    await api.patch(`/api/v1/cms/entries/${e.id}`, { [key]: next })
+    e[key] = next
+  } catch (err: any) {
+    alert(err?.response?.data?.detail || t("entryList.操作失败"))
   }
 }
 
@@ -303,14 +329,19 @@ onMounted(async () => {
       <span class="text-ink-400 text-sm ml-auto">{{ $t('entryList.共_g35') }} {{ total }} {{ $t('entryList.条_kf5') }}</span>
     </div>
 
-    <!-- Batch actions -->
-    <div v-if="selected.length" class="mb-2 p-2 bg-blue-50 rounded flex items-center gap-2 text-sm">
-      {{ $t('entryList.已选_grpz') }} {{ selected.length }} {{ $t('entryList.条_kf5') }}
-      <button class="btn-ghost text-xs" @click="batchAction('publish')">{{ t('entryList.发布_erte') }}</button>
-      <button class="btn-ghost text-xs" @click="batchAction('draft')">{{ t('entryList.转草稿_ln9fm') }}</button>
-      <button class="btn-ghost text-xs" @click="batchAction('archive')">{{ t('entryList.归档_gsb5') }}</button>
-      <button class="btn-ghost text-xs text-red-600" @click="batchAction('delete')">{{ t('usersList.删除_eslg') }}</button>
-      <button class="btn-ghost text-xs ml-auto" @click="selected = []">{{ t('entryList.取消选择_b1em0i') }}</button>
+    <!-- Batch actions：常驻显示，未选中时置灰，避免用户以为没有批量功能 -->
+    <div class="mb-2 p-2 bg-ink-50 rounded flex flex-wrap items-center gap-2 text-sm">
+      <span class="text-ink-500">已选 {{ selected.length }} 条</span>
+      <button class="btn-ghost text-xs" :disabled="!selected.length" @click="batchAction('publish')">{{ t('entryList.发布_erte') }}</button>
+      <button class="btn-ghost text-xs" :disabled="!selected.length" @click="batchAction('draft')">{{ t('entryList.转草稿_ln9fm') }}</button>
+      <button class="btn-ghost text-xs" :disabled="!selected.length" @click="batchAction('archive')">{{ t('entryList.归档_gsb5') }}</button>
+      <span class="text-ink-300">|</span>
+      <button class="btn-ghost text-xs" :disabled="!selected.length" @click="batchAction('top')">置顶</button>
+      <button class="btn-ghost text-xs" :disabled="!selected.length" @click="batchAction('untop')">取消置顶</button>
+      <button class="btn-ghost text-xs" :disabled="!selected.length" @click="batchAction('recommend')">推荐</button>
+      <button class="btn-ghost text-xs" :disabled="!selected.length" @click="batchAction('unrecommend')">取消推荐</button>
+      <button class="btn-ghost text-xs text-red-600" :disabled="!selected.length" @click="batchAction('delete')">{{ t('usersList.删除_eslg') }}</button>
+      <button v-if="selected.length" class="btn-ghost text-xs ml-auto" @click="selected = []">{{ t('entryList.取消选择_b1em0i') }}</button>
     </div>
 
     <!-- Table -->
@@ -330,6 +361,7 @@ onMounted(async () => {
             <th class="py-2 px-2">{{ t("entryList.type") }}</th>
             <th class="py-2 px-2">{{ t('entryList.分类_emut') }}</th>
             <th class="py-2 px-2">{{ t('usersList.状态_k1e3') }}</th>
+            <th class="py-2 px-2 whitespace-nowrap">运营位</th>
             <th class="py-2 px-2" :title="t('entryList.数值越小_1ooqwg')">{{ t("entryList.权重_id4a") }}</th>
             <th class="py-2 px-2">{{ t('entryList.浏览_jck9') }}</th>
             <th class="py-2 px-2">{{ t("entryList.来源_i6yz") }}</th>
@@ -345,9 +377,38 @@ onMounted(async () => {
               <input type="checkbox" :checked="selected.includes(e.id)" @change="toggleSelect(e.id)" />
             </td>
             <td class="py-2 px-2 text-ink-400 text-xs">{{ e.id }}</td>
-            <td class="py-2 px-2 max-w-[260px]">
-              <a href="#" class="text-blue-600 hover:underline" @click.prevent="editEntry(e)">{{ e.title }}</a>
-              <code v-if="e.slug" class="text-xs text-ink-400 ml-2">{{ e.slug }}</code>
+            <td class="py-2 px-2 max-w-[320px]">
+              <div class="flex items-start gap-2">
+                <img
+                  v-if="coverOf(e)"
+                  :src="coverOf(e)"
+                  class="w-9 h-9 rounded object-cover border border-ink-200 shrink-0"
+                  loading="lazy"
+                  alt=""
+                />
+                <div class="min-w-0">
+                  <a
+                    v-if="e.public_url && e.status === 'published'"
+                    :href="e.public_url"
+                    target="_blank"
+                    rel="noopener"
+                    class="text-blue-600 hover:underline"
+                    title="打开前台文章页"
+                  >{{ e.title }}</a>
+                  <span v-else class="font-medium">{{ e.title }}</span>
+                  <div class="mt-0.5 flex items-center gap-2">
+                    <a
+                      v-if="e.public_url && e.status === 'published'"
+                      :href="e.public_url"
+                      target="_blank"
+                      rel="noopener"
+                      class="text-[11px] text-ink-400 hover:text-blue-600 truncate max-w-[200px]"
+                    >{{ e.public_url }}</a>
+                    <code v-else-if="e.slug" class="text-xs text-ink-400">{{ e.slug }}</code>
+                    <button class="text-xs text-blue-600 hover:underline shrink-0" @click="editEntry(e)">修改</button>
+                  </div>
+                </div>
+              </div>
             </td>
             <td class="py-2 px-2 text-ink-500 whitespace-nowrap">{{ ctName(e.content_type_id) }}</td>
             <td class="py-2 px-2 text-ink-500">
@@ -362,6 +423,20 @@ onMounted(async () => {
               <div v-if="e.status === 'approved' && e.scheduled_at" class="mt-0.5 text-[11px] text-ink-400 whitespace-nowrap">
                 ⏰ {{ fmtSchedule(e.scheduled_at) }} {{ $t('entryList.自动发布_gqenyo') }}
               </div>
+            </td>
+            <td class="py-2 px-2 whitespace-nowrap">
+              <button
+                class="text-xs px-1.5 py-0.5 rounded mr-1 border"
+                :class="e.is_top ? 'bg-red-600 text-white border-red-600' : 'text-ink-400 border-ink-200 hover:border-red-300 hover:text-red-600'"
+                :title="e.is_top ? '点击取消置顶' : '点击置顶'"
+                @click="toggleFlag(e, 'is_top')"
+              >置顶</button>
+              <button
+                class="text-xs px-1.5 py-0.5 rounded border"
+                :class="e.is_recommended ? 'bg-emerald-600 text-white border-emerald-600' : 'text-ink-400 border-ink-200 hover:border-emerald-300 hover:text-emerald-700'"
+                :title="e.is_recommended ? '点击取消推荐' : '点击设为推荐'"
+                @click="toggleFlag(e, 'is_recommended')"
+              >推荐</button>
             </td>
             <td class="py-2 px-2">
               <input
@@ -391,8 +466,7 @@ onMounted(async () => {
             <td class="py-2 px-2 text-ink-500 text-xs whitespace-nowrap">{{ fmtTime(e.published_at) }}</td>
             <td class="py-2 px-2 text-ink-500 text-xs whitespace-nowrap">{{ fmtTime(e.updated_at) }}</td>
             <td class="py-2 px-2 whitespace-nowrap">
-              <button class="text-blue-600 text-xs" @click="editEntry(e)">{{ t('usersList.编辑_mekb') }}</button>
-              <button v-if="e.status === 'draft' || e.status === 'approved'" class="text-purple-600 text-xs ml-2" @click="submitReview(e)">{{ t("entryList.提交审核_cx6emj") }}</button>
+              <button v-if="e.status === 'draft' || e.status === 'approved'" class="text-purple-600 text-xs" @click="submitReview(e)">{{ t("entryList.提交审核_cx6emj") }}</button>
               <button v-if="e.status === 'pending_review'" class="text-green-600 text-xs ml-2" @click="reviewEntry(e, 'approve')">{{ t("entryList.通过_past") }}</button>
               <button v-if="e.status === 'pending_review'" class="text-red-500 text-xs ml-2" @click="reviewEntry(e, 'reject')">{{ t("entryList.驳回_qqx7") }}</button>
             </td>

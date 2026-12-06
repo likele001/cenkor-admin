@@ -134,6 +134,8 @@ FOOTER = """<footer class="site-footer">
 CARD = """<a class="card" href="{{ r.url }}">
   {% if r.cover %}<img class="card-cover" src="{{ r.cover|asset_url }}" alt="{{ r.title }}" loading="lazy">{% endif %}
   <div class="card-body">
+    {% if r.is_top %}<span class="card-flag card-flag-top">置顶</span>{% endif %}
+    {% if r.is_recommended %}<span class="card-flag card-flag-rec">推荐</span>{% endif %}
     {% if r.category %}<span class="card-tag">{{ r.category.name }}</span>{% endif %}
     <h3>{{ r.title }}</h3>
     {% if r.excerpt %}<p class="card-desc">{{ r.excerpt }}</p>{% endif %}
@@ -297,6 +299,9 @@ main.container { padding-top: 56px; padding-bottom: 72px; }
 /* chips */
 .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
 .chip { display: inline-block; padding: 3px 11px; border-radius: 999px; background: #eef4fb; color: var(--brand); font-size: 12.5px; }
+.card-flag, .chip-flag-top, .chip-flag-rec { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; color: #fff; margin-right: 6px; margin-bottom: 8px; }
+.card-flag-top, .chip-flag-top { background: #c0392b; }
+.card-flag-rec, .chip-flag-rec { background: #1f7a5a; }
 .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; background: #fff7ed; color: #c2410c; font-size: 12.5px; }
 
 /* 分页 */
@@ -433,6 +438,8 @@ DETAIL = """{% extends "layout.html" %}
   <header class="post-head">
     <h1>{{ item.title }}</h1>
     <div class="post-meta">
+      {% if item.is_top %}<span class="chip chip-flag-top">置顶</span>{% endif %}
+      {% if item.is_recommended %}<span class="chip chip-flag-rec">推荐</span>{% endif %}
       {% if item.category %}<a class="chip" href="{{ item.category.url }}">{{ item.category.name }}</a>{% endif %}
       {% if item.published_at %}<time datetime="{{ item.published_at }}">{{ item.published_at|date }}</time>{% endif %}
       {% if item.view_count %}<span class="muted">{{ item.view_count }} 次阅读</span>{% endif %}

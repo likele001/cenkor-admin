@@ -73,6 +73,14 @@ CHANNELS: dict[str, dict[str, Any]] = {
         "hint": "第一人称职业视角，先抛一个具体观察或反常识结论，再给 2~3 条可迁移的经验；"
         "语气克制专业，禁止营销体和感叹号堆叠；结尾 3~5 个话题标签（#开头）",
     },
+    "douyin": {
+        "label": "抖音短视频",
+        "limit": 300,
+        "min_chars": 80,
+        "hint": "口播短文案：开头 3 秒用反常识结论或利益点做钩子；正文 2~3 段，每段一句话；"
+        "结尾一句 CTA（关注 / 评论区回复关键词）；给 3~5 个话题标签；"
+        "另外给封面大字（≤15 字）与 15~30 秒分镜大纲",
+    },
 }
 
 _REDISTRIBUTE_SYSTEM = """你是跨渠道内容改编专家。把一篇长文改写成指定渠道的体裁。
@@ -83,7 +91,9 @@ _REDISTRIBUTE_SYSTEM = """你是跨渠道内容改编专家。把一篇长文改
   "hook": "开头第一句/第一行，负责让人不划走",
   "body": "正文（纯文本，用换行分段；公众号可用 ## 小标题，小红书用短句+换行）",
   "tags": ["话题标签，不含 # 号"],
-  "notes": "你改了什么、为什么这么改（2~3 句，给人核对事实用）"
+  "notes": "你改了什么、为什么这么改（2~3 句，给人核对事实用）",
+  "cover_suggestion": "仅抖音需要：封面大字，≤15 字；其他渠道留空",
+  "video_outline": ["仅抖音需要：镜头1 ...", "镜头2 ...", "镜头3 ..."]
 }
 
 铁律：
@@ -193,6 +203,14 @@ async def redistribute_entry(
         f"[redistribute] entry={entry.id} channel={channel} chars={len(body)} over={over_limit}"
     )
 
+    # 抖音专用：封面大字与短视频分镜。其他渠道留空即可，不影响既有消费方。
+    cover = str(obj.get("cover_suggestion") or "").strip()[:30]
+    outline = [
+        str(s).strip()[:120]
+        for s in (obj.get("video_outline") or [])
+        if str(s).strip()
+    ][:6]
+
     return {
         "entry_id": entry.id,
         "channel": channel,
@@ -206,6 +224,8 @@ async def redistribute_entry(
         "limit": spec["limit"],
         "over_limit": over_limit,
         "too_short": too_short,
+        "cover_suggestion": cover,
+        "video_outline": outline,
         # 渠道需要的成品文本，前端「复制全文」直接用这个，省得自己拼
         "full_text": _compose(title, hook, body, tags),
     }

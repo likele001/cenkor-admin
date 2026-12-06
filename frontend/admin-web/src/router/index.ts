@@ -117,6 +117,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'cms/ai-usage', name: 'cms-ai-usage', component: () => import('@/views/cms/AiUsageView.vue'), meta: { permission: 'cms:ai:read' } },
       { path: 'cms/ai-memory', name: 'cms-ai-memory', component: () => import('@/views/cms/AiMemoryView.vue'), meta: { permission: 'cms:ai:read' } },
       { path: 'cms/analytics', name: 'cms-analytics', component: () => import('@/views/cms/AnalyticsView.vue'), meta: { permission: 'cms:ai:read' } },
+      { path: 'cms/operations', name: 'cms-operations', component: () => import('@/views/cms/OperationsView.vue'), meta: { permission: 'cms:ai:read' } },
       { path: 'cms/publish-channels', name: 'cms-publish-channels', component: () => import('@/views/cms/PublishChannelsView.vue'), meta: { permission: 'cms:ai:read' } },
       { path: 'cms/media', name: 'cms-media', component: MediaView, meta: { permission: 'media:upload' } },
       // 站点会员管理（每站独立会员：账号、积分、等级权益）

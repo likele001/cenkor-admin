@@ -21,19 +21,52 @@ const news = ref<NewsItem[]>([])
 const loading = ref(true)
 const error = ref('')
 const search = ref('')
+const status = ref('published')
+const selected = ref<number[]>([])
 
 async function load() {
   loading.value = true
   error.value = ''
   try {
     const { data } = await api.get('/api/v1/cms/news', {
-      params: { page_size: 100, search: search.value || undefined },
+      params: { page_size: 100, search: search.value || undefined, status: status.value },
     })
     news.value = data.items
+    selected.value = []
   } catch (e: any) {
     error.value = e?.response?.data?.detail || t("caseEdit.loadFailed")
   } finally {
     loading.value = false
+  }
+}
+
+function toggle(id: number) {
+  const i = selected.value.indexOf(id)
+  if (i >= 0) selected.value.splice(i, 1)
+  else selected.value.push(id)
+}
+function toggleAll() {
+  selected.value = selected.value.length === news.value.length ? [] : news.value.map(n => n.id)
+}
+
+async function batchDelete() {
+  if (!selected.value.length) return
+  if (!confirm(`确定删除选中的 ${selected.value.length} 条新闻吗？`)) return
+  try {
+    await api.post('/api/v1/cms/news/batch-delete', { ids: selected.value })
+    await load()
+  } catch (e: any) {
+    alert(t("usersList.删除失败_1kc17l") + (e?.response?.data?.detail || e.message))
+  }
+}
+
+async function batchStatus(s: 'published' | 'draft' | 'archived') {
+  if (!selected.value.length) return
+  try {
+    await api.post('/api/v1/cms/news/batch-status', { ids: selected.value, status: s })
+    await load()
+  } catch (e: any) {
+    alert(e?.response?.data?.detail || t("entryList.操作失败"))
   }
 }
 
@@ -48,6 +81,7 @@ async function del(n: NewsItem) {
 }
 
 watch(search, () => { load() })
+watch(status, () => { load() })
 onMounted(load)
 </script>
 
@@ -68,14 +102,28 @@ onMounted(load)
           <h1 class="text-2xl font-semibold tracking-tight">{{ $t('newsList.新闻列表_1pplih') }}{{ news.length }}）</h1>
           <div class="flex items-center gap-3">
             <SearchInput v-model="search" :placeholder="t('newsList.按标题_ve272g')" />
+            <select v-model="status" class="input w-28">
+              <option value="published">已发布</option>
+              <option value="draft">草稿</option>
+              <option value="archived">已归档</option>
+            </select>
             <CsvExportButton endpoint="/api/v1/cms/news/export" filename="news.csv" :params="{ search: search || undefined }" />
             <router-link to="/cms/news/new" class="btn-primary">{{ t('newsList.text_y2o5wq') }}</router-link>
           </div>
+        </div>
+        <div v-if="selected.length" class="mb-2 p-2 bg-blue-50 rounded flex items-center gap-2 text-sm">
+          已选 {{ selected.length }} 条
+          <button class="btn-ghost text-xs" @click="batchStatus('published')">发布</button>
+          <button class="btn-ghost text-xs" @click="batchStatus('draft')">转草稿</button>
+          <button class="btn-ghost text-xs" @click="batchStatus('archived')">归档</button>
+          <button class="btn-ghost text-xs text-red-600" @click="batchDelete">删除</button>
+          <button class="btn-ghost text-xs ml-auto" @click="selected = []">取消选择</button>
         </div>
         <div class="card overflow-hidden p-0">
           <div class="overflow-x-auto"><table class="w-full text-sm">
             <thead class="bg-ink-50 border-b border-ink-200">
               <tr class="text-left text-ink-500">
+                <th class="px-4 py-3 w-8"><input type="checkbox" :checked="selected.length === news.length" @change="toggleAll" /></th>
                 <th class="px-4 py-3 font-medium">{{ t('newsList.标题_ij5d') }}</th>
                 <th class="px-4 py-3 font-medium">Slug</th>
                 <th class="px-4 py-3 font-medium">{{ t('usersList.状态_k1e3') }}</th>
@@ -85,9 +133,10 @@ onMounted(load)
             </thead>
             <tbody>
               <tr v-if="news.length === 0">
-                <td colspan="5" class="px-4 py-12 text-center text-ink-400">{{ t('newsList.暂无新闻_dcvgq1') }}</td>
+                <td colspan="6" class="px-4 py-12 text-center text-ink-400">{{ t('newsList.暂无新闻_dcvgq1') }}</td>
               </tr>
               <tr v-for="n in news" :key="n.id" class="border-b border-ink-100 last:border-0 hover:bg-ink-50">
+                <td class="px-4 py-3"><input type="checkbox" :checked="selected.includes(n.id)" @change="toggle(n.id)" /></td>
                 <td class="px-4 py-3 font-medium max-w-md truncate">{{ n.title }}</td>
                 <td class="px-4 py-3 text-ink-500 font-mono text-xs">{{ n.slug }}</td>
                 <td class="px-4 py-3">

@@ -442,6 +442,10 @@ class Entry(Base):
 
     sort: Mapped[int] = mapped_column(Integer, default=0)
 
+    # 运营位：置顶在列表默认排在前面；推荐用于模板里的「推荐内容」区块
+    is_top: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    is_recommended: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+
     view_count: Mapped[int] = mapped_column(Integer, default=0)
 
     # AI 来源标记：NULL = 人工创建；draft/rewrite/translate/copy = AI 产出

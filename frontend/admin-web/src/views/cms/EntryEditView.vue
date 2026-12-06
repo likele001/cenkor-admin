@@ -44,6 +44,7 @@ const form = ref({
   title: (route.query.title as string) || '', slug: '', content: {} as Record<string, any>,
   custom_fields: {} as Record<string, any>,
   category_id: null as number | null, status: 'draft', sort: 0,
+  is_top: false, is_recommended: false,
   tag_ids: [] as number[],
   // 发布时间：datetime-local 的字符串，保存时转成带时区的 ISO
   published_at: '',
@@ -471,6 +472,8 @@ function applyEntry(data: any) {
     category_id: data.category_id,
     status: data.status || 'draft',
     sort: data.sort || 0,
+    is_top: !!data.is_top,
+    is_recommended: !!data.is_recommended,
     tag_ids: (data.tag_ids as number[]) || [],
     published_at: toLocalInput(data.published_at),
     seo: { ...(data.seo || {}) },
@@ -636,6 +639,8 @@ async function save() {
       category_id: form.value.category_id,
       status: form.value.status,
       sort: form.value.sort,
+      is_top: form.value.is_top,
+      is_recommended: form.value.is_recommended,
       tag_ids: form.value.tag_ids,
       scheduled_at: form.value.scheduled_at ? toIso(form.value.scheduled_at) : null,
       published_at: form.value.published_at ? toIso(form.value.published_at) : null,
@@ -692,6 +697,7 @@ watch(selectedCtKey, async () => {
     form.value = {
       title: '', slug: '', content: {}, custom_fields: {},
       category_id: null, status: 'draft', sort: 0, tag_ids: [], published_at: '',
+      is_top: false, is_recommended: false,
       seo: {},
       scheduled_at: '',
       url_path: '',
@@ -918,6 +924,14 @@ onMounted(async () => {
           <div>
             <label class="block text-sm font-medium mb-1">{{ t('productEdit.排序_hge5') }}</label>
             <input v-model.number="form.sort" type="number" class="input" />
+          </div>
+          <div class="flex items-center gap-4 text-sm">
+            <label class="inline-flex items-center gap-1.5">
+              <input v-model="form.is_top" type="checkbox" /> 置顶
+            </label>
+            <label class="inline-flex items-center gap-1.5">
+              <input v-model="form.is_recommended" type="checkbox" /> 推荐
+            </label>
           </div>
           <div>
             <label class="block text-sm font-medium mb-1">发布时间</label>

@@ -34,6 +34,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+import httpx
 from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -824,6 +825,215 @@ async def _entry_publish(ctx: StepCtx) -> dict[str, Any]:
     failed = sum(1 for r in results if not r.get("ok") and not r.get("skipped"))
     if failed and not ok:
         raise StepError(f"全部渠道发布失败：{results[0].get('error') if results else '未知原因'}")
+    return {"results": results, "ok_count": ok, "failed_count": failed}
+
+
+# ---------------------------------------------------------------------------
+# 11. 热点发现
+# ---------------------------------------------------------------------------
+_TREND_SOURCES = {
+    "baidu": "https://top.baidu.com/api/board?platform=wise&tab=realtime",
+    "weibo": "https://weibo.com/ajax/side/hotSearch",
+    "zhihu": "https://www.zhihu.com/api/v3/feed/topstory/hot-lists/total?limit=50",
+}
+
+
+def _parse_trend(source: str, data: Any) -> list[dict[str, Any]]:
+    """各热榜结构不同，这里只做最小解析；解析失败返回空列表。"""
+    out: list[dict[str, Any]] = []
+    try:
+        if source == "baidu":
+            cards = (data.get("data") or {}).get("cards") or []
+            for card in cards:
+                for it in card.get("content") or []:
+                    out.append({
+                        "word": str(it.get("word") or "").strip(),
+                        "score": float(it.get("hotScore") or 0),
+                        "source": "baidu",
+                    })
+        elif source == "weibo":
+            for it in (data.get("data") or {}).get("realtime") or []:
+                out.append({
+                    "word": str(it.get("word") or "").strip(),
+                    "score": float(it.get("num") or 0),
+                    "source": "weibo",
+                })
+        elif source == "zhihu":
+            for it in data.get("data") or []:
+                target = it.get("target") or {}
+                detail = str(it.get("detail_text") or "")
+                score = 0.0
+                if detail:
+                    try:
+                        score = float(detail.split()[0])
+                    except (ValueError, IndexError):
+                        score = 0.0
+                out.append({
+                    "word": str(target.get("title") or "").strip(),
+                    "score": score,
+                    "source": "zhihu",
+                })
+    except Exception:
+        return []
+    return [i for i in out if i["word"]]
+
+
+@_step(
+    StepSpec(
+        key="trend.fetch",
+        title="热点发现",
+        group="选题",
+        desc="从公开热榜抓取关键词，按行业词过滤后产出可开写的热点清单",
+        inputs=[
+            FieldSpec("sources", "来源", "text", default="baidu,weibo,zhihu",
+                      help="逗号分隔：baidu / weibo / zhihu"),
+            FieldSpec("include", "行业过滤词", "text", default="AI,人工智能,副业,工具",
+                      help="命中任一关键词才保留，留空=全部保留"),
+            FieldSpec("limit", "最多条数", "number", default=20),
+        ],
+        outputs=["keywords", "count"],
+    )
+)
+async def _trend_fetch(ctx: StepCtx) -> dict[str, Any]:
+    wanted = [s.strip() for s in ctx.text("sources", "baidu,weibo,zhihu").split(",") if s.strip()]
+    include = [w.strip().lower() for w in ctx.text("include", "").split(",") if w.strip()]
+    limit = max(1, min(50, int(ctx.num("limit", 20))))
+
+    items: list[dict[str, Any]] = []
+    async with httpx.AsyncClient(timeout=12, headers={"User-Agent": "Mozilla/5.0"}) as client:
+        for src in wanted:
+            url = _TREND_SOURCES.get(src)
+            if not url:
+                continue
+            try:
+                resp = await client.get(url)
+                data = resp.json()
+            except Exception as exc:  # 单个源失败不影响整步
+                logger.warning("trend.fetch source={} failed: {}", src, exc)
+                continue
+            items.extend(_parse_trend(src, data))
+
+    if include:
+        items = [i for i in items if any(w in i["word"].lower() for w in include)]
+
+    # 去重 + 按热度排序
+    seen: set[str] = set()
+    unique: list[dict[str, Any]] = []
+    for i in sorted(items, key=lambda x: x["score"], reverse=True):
+        if i["word"] in seen:
+            continue
+        seen.add(i["word"])
+        unique.append(i)
+    unique = unique[:limit]
+    return {"keywords": unique, "count": len(unique)}
+
+
+# ---------------------------------------------------------------------------
+# 12. 批量 SEO 元数据
+# ---------------------------------------------------------------------------
+@_step(
+    StepSpec(
+        key="seo.meta_bulk",
+        title="批量 SEO 元数据",
+        group="增强",
+        desc="按条目 ID 列表批量生成并写回 title/description/keywords，支持只预览",
+        inputs=[
+            FieldSpec("entry_ids", "条目 ID 列表", "textarea", True,
+                      help="逗号/换行分隔，例如 12,15,18"),
+            FieldSpec("apply", "写回条目", "bool", default=True),
+            _LANG,
+        ],
+        outputs=["items", "ok_count", "failed_count"],
+    )
+)
+async def _seo_meta_bulk(ctx: StepCtx) -> dict[str, Any]:
+    raw = ctx.text("entry_ids", "")
+    ids: list[int] = []
+    for token in re.split(r"[,，\s]+", raw):
+        if token.strip().isdigit():
+            ids.append(int(token))
+    if not ids:
+        raise StepError("条目 ID 列表为空")
+
+    apply = bool(ctx.p("apply", True))
+    lang = ctx.p("lang", "zh-CN")
+    items: list[dict[str, Any]] = []
+    ok = failed = 0
+
+    for eid in ids:
+        try:
+            entry = await _load_entry(ctx.db, eid)
+            body = _plain(entry.content)[:4000]
+            obj, _ = await _json_chat(
+                _SEO_SYSTEM,
+                f"标题：{entry.title}\n正文摘要：\n{body or '（无正文）'}\n语言：{lang}",
+                temperature=0.3,
+                max_tokens=4000,
+            )
+            seo = {
+                "title": str(obj.get("title") or "")[:60],
+                "description": str(obj.get("description") or "")[:160],
+                "keywords": [
+                    str(k).strip() for k in (obj.get("keywords") or []) if str(k).strip()
+                ][:8],
+            }
+            if apply:
+                entry.seo = {**(entry.seo or {}), **seo}
+            items.append({"entry_id": eid, "ok": True, "seo": seo})
+            ok += 1
+        except Exception as exc:
+            items.append({"entry_id": eid, "ok": False, "error": str(exc)[:200]})
+            failed += 1
+
+    if apply:
+        await ctx.db.commit()
+    return {"items": items, "ok_count": ok, "failed_count": failed}
+
+
+# ---------------------------------------------------------------------------
+# 13. 跨平台批量改写
+# ---------------------------------------------------------------------------
+@_step(
+    StepSpec(
+        key="channel.batch_rewrite",
+        title="跨平台批量改写",
+        group="发布",
+        desc="一次为已落库条目生成公众号/小红书/抖音/LinkedIn 文案",
+        inputs=[
+            FieldSpec("entry_id", "条目 ID", "entry", True),
+            FieldSpec("channels", "渠道", "text", default="wechat,xiaohongshu,douyin",
+                      help="逗号分隔，可选 wechat / xiaohongshu / douyin / linkedin"),
+            _LANG,
+        ],
+        outputs=["results", "ok_count", "failed_count"],
+    )
+)
+async def _channel_batch_rewrite(ctx: StepCtx) -> dict[str, Any]:
+    from cenkor_admin.apps.cms.ai.redistribute import redistribute_entry
+
+    entry = await _load_entry(ctx.db, ctx.p("entry_id"))
+    channels = [
+        c.strip() for c in re.split(r"[,，\s]+", ctx.text("channels", "")) if c.strip()
+    ]
+    if not channels:
+        raise StepError("至少选择一个渠道")
+
+    results: list[dict[str, Any]] = []
+    ok = failed = 0
+    for ch in channels:
+        try:
+            res = await redistribute_entry(
+                ctx.db,
+                entry,
+                channel=ch,
+                lang=ctx.p("lang", "zh-CN"),
+                created_by=ctx.user_id,
+            )
+            results.append({"channel": ch, "ok": True, "result": res})
+            ok += 1
+        except Exception as exc:
+            results.append({"channel": ch, "ok": False, "error": str(exc)[:200]})
+            failed += 1
     return {"results": results, "ok_count": ok, "failed_count": failed}
 
 

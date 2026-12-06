@@ -21,6 +21,7 @@ const cases = ref<Case[]>([])
 const loading = ref(true)
 const error = ref('')
 const search = ref('')
+const selected = ref<number[]>([])
 
 async function load() {
   loading.value = true
@@ -28,10 +29,38 @@ async function load() {
   try {
     const { data } = await api.get('/api/v1/cms/cases', { params: { search: search.value || undefined } })
     cases.value = data.items ?? data
+    selected.value = []
   } catch (e: any) {
     error.value = e?.response?.data?.detail || t("caseEdit.loadFailed")
   } finally {
     loading.value = false
+  }
+}
+
+function toggle(id: number) {
+  const i = selected.value.indexOf(id)
+  if (i >= 0) selected.value.splice(i, 1)
+  else selected.value.push(id)
+}
+
+async function batchDelete() {
+  if (!selected.value.length) return
+  if (!confirm(`确定删除选中的 ${selected.value.length} 个案例吗？`)) return
+  try {
+    await api.post('/api/v1/cms/cases/batch-delete', { ids: selected.value })
+    await load()
+  } catch (e: any) {
+    alert(t("usersList.删除失败_1kc17l") + (e?.response?.data?.detail || e.message))
+  }
+}
+
+async function batchStatus(s: 'published' | 'draft' | 'archived') {
+  if (!selected.value.length) return
+  try {
+    await api.post('/api/v1/cms/cases/batch-status', { ids: selected.value, status: s })
+    await load()
+  } catch (e: any) {
+    alert(e?.response?.data?.detail || t("entryList.操作失败"))
   }
 }
 
@@ -52,10 +81,21 @@ onMounted(load)
           <router-link to="/cms/cases/new" class="btn-primary">{{ t('casesList.text_y2o7vm') }}</router-link>
         </div>
       </div>
+      <div v-if="selected.length" class="mb-2 p-2 bg-blue-50 rounded flex items-center gap-2 text-sm">
+        已选 {{ selected.length }} 个
+        <button class="btn-ghost text-xs" @click="batchStatus('published')">发布</button>
+        <button class="btn-ghost text-xs" @click="batchStatus('draft')">转草稿</button>
+        <button class="btn-ghost text-xs" @click="batchStatus('archived')">归档</button>
+        <button class="btn-ghost text-xs text-red-600" @click="batchDelete">删除</button>
+        <button class="btn-ghost text-xs ml-auto" @click="selected = []">取消选择</button>
+      </div>
       <div class="grid md:grid-cols-2 gap-4">
-        <div v-for="c in cases" :key="c.id" class="card">
+        <div v-for="c in cases" :key="c.id" class="card" :class="{ 'ring-2 ring-blue-400': selected.includes(c.id) }">
           <div class="flex items-center justify-between mb-3">
-            <span class="text-xs px-2 py-0.5 rounded bg-ink-100 text-ink-700">{{ c.industry }}</span>
+            <label class="inline-flex items-center gap-2">
+              <input type="checkbox" :checked="selected.includes(c.id)" @change="toggle(c.id)" />
+              <span class="text-xs px-2 py-0.5 rounded bg-ink-100 text-ink-700">{{ c.industry }}</span>
+            </label>
             <span class="text-xs text-ink-400">{{ c.tag }}</span>
           </div>
           <h3 class="font-semibold">{{ c.name }}</h3>

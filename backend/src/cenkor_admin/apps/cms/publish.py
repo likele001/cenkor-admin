@@ -404,6 +404,60 @@ def _cover_of(entry: Any) -> str | None:
     return None
 
 
+@register
+class SocialExportChannel(BaseChannel):
+    """抖音 / 小红书 / 快手：产出成品文案 + 发布指引，不碰平台账号。
+
+    这几个平台没有对个人开放的内容发布接口；第三方工具走模拟登录违反平台
+    条款。这里把"改写"自动化，"点发布"留给人——产物可直接复制。
+    """
+
+    channel_type = "social"
+
+    async def publish(self, db: AsyncSession, entry: Any, channel: Any) -> PublishResult:
+        from cenkor_admin.apps.cms.ai.redistribute import redistribute_entry
+
+        cfg = _channel_config(channel)
+        target = str(cfg.get("target") or "douyin")
+        title = getattr(entry, "title", "") or ""
+        try:
+            res = await redistribute_entry(db, entry, channel=target, lang="zh-CN")
+            payload = {
+                "channel": target,
+                "title": res["title"],
+                "hook": res["hook"],
+                "body": res["body"],
+                "tags": res["tags"],
+                "full_text": res["full_text"],
+                "cover_suggestion": res.get("cover_suggestion", ""),
+                "video_outline": res.get("video_outline", []),
+            }
+        except Exception as exc:
+            # AI 未配置或调用失败时不死锁：退回原文，仍给出可复制的文本
+            body = plain_text(entry, 300)
+            payload = {
+                "channel": target,
+                "title": title,
+                "hook": "",
+                "body": body,
+                "tags": [],
+                "full_text": f"{title}\n\n{body}",
+                "cover_suggestion": "",
+                "video_outline": [],
+                "warning": f"未使用 AI 改写：{exc}",
+            }
+        payload["howto"] = [
+            "复制 full_text 到平台发布框",
+            "封面按 cover_suggestion 制作（抖音 9:16）",
+            "按 video_outline 拍摄/剪辑，或交给 AI 视频生成",
+        ]
+        return PublishResult(
+            ok=True,
+            external_id=f"social:{target}:{entry.id}",
+            payload=payload,
+        )
+
+
 # ---------------------------------------------------------------------------
 # 任务编排
 # ---------------------------------------------------------------------------

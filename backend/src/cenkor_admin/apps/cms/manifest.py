@@ -158,6 +158,7 @@ MANIFEST = AppManifest(
                 {"key": "cms:ai-ask", "title": "问答自测", "path": "/cms/ai-ask", "sort": 48},
                 {"key": "cms:ai-gaps", "title": "选题缺口", "path": "/cms/ai-gaps", "sort": 49},
                 {"key": "cms:content-analytics", "title": "内容效果", "path": "/cms/analytics", "sort": 50},
+                {"key": "cms:operations", "title": "运营看板", "path": "/cms/operations", "sort": 49},
                 {"key": "cms:publish-channels", "title": "分发渠道", "path": "/cms/publish-channels", "sort": 51},
                 {"key": "cms:ai-usage", "title": "AI 用量", "path": "/cms/ai-usage", "sort": 52},
                 {"key": "cms:ai-memory", "title": "AI 记忆", "path": "/cms/ai-memory", "sort": 53},

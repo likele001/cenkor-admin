@@ -109,7 +109,72 @@ TEMPLATES: list[dict[str, Any]] = [
              "help": "目标写入哪个内容类型，如 news / product / case"},
         ],
         "graph": _chain_template(),
-    }
+    },
+    {
+        "key": "aigc_tool_review",
+        "name": "AI 工具评测流水线",
+        "desc": "热点 → 选题 → 大纲 → 起草 → 查重 → 质检 → 落库 → SEO → 内链。适合 product/news。",
+        "input_schema": [
+            {"key": "direction", "label": "主题方向", "required": True},
+            {"key": "content_type_key", "label": "内容类型", "required": True},
+        ],
+        "graph": {
+            "nodes": [
+                {"id": "n1", "type": "trend.fetch", "title": "热点发现", "x": 40, "y": 60,
+                 "params": {"sources": "baidu,weibo,zhihu",
+                            "include": "{{input.direction}}", "limit": 20}},
+                {"id": "n2", "type": "topic.pick", "title": "选题生成", "x": 250, "y": 60,
+                 "params": {"direction": "{{input.direction}}（参考热点：{{n1.keywords}}）",
+                            "count": 1, "lang": "zh-CN"}},
+                {"id": "n3", "type": "outline.gen", "title": "大纲生成", "x": 460, "y": 60,
+                 "params": {"topic": "{{n2.topic}}", "sections": 5, "lang": "zh-CN"}},
+                {"id": "n4", "type": "draft.write", "title": "起草正文", "x": 670, "y": 60,
+                 "params": {"outline": "{{n3.outline_text}}",
+                            "content_type_key": "{{input.content_type_key}}",
+                            "max_tokens": 20000, "lang": "zh-CN"}},
+                {"id": "n5", "type": "dup.check", "title": "查重", "x": 880, "y": 60,
+                 "params": {"title": "{{n4.title}}", "content": "{{n4.draft.content}}",
+                            "threshold": 0.6, "abort": True}},
+                {"id": "n6", "type": "quality.check", "title": "质量质检", "x": 880, "y": 240,
+                 "params": {"title": "{{n4.title}}", "content": "{{n4.draft.content}}",
+                            "min_score": 75, "abort": True, "lang": "zh-CN"}},
+                {"id": "n7", "type": "entry.save", "title": "存为草稿", "x": 670, "y": 240,
+                 "params": {"draft": "{{n4.draft}}"}},
+                {"id": "n8", "type": "seo.suggest", "title": "SEO 元数据", "x": 460, "y": 240,
+                 "params": {"entry_id": "{{n7.entry_id}}", "apply": True, "lang": "zh-CN"}},
+                {"id": "n9", "type": "internal_link", "title": "内链建议", "x": 250, "y": 240,
+                 "params": {"entry_id": "{{n7.entry_id}}", "max_links": 3}},
+            ],
+            "edges": [
+                {"from": "n1", "to": "n2"}, {"from": "n2", "to": "n3"},
+                {"from": "n3", "to": "n4"}, {"from": "n4", "to": "n5"},
+                {"from": "n5", "to": "n6"}, {"from": "n6", "to": "n7"},
+                {"from": "n7", "to": "n8"}, {"from": "n8", "to": "n9"},
+            ],
+            "inputs": [
+                {"key": "direction", "label": "主题方向", "required": True},
+                {"key": "content_type_key", "label": "内容类型", "required": True},
+            ],
+        },
+    },
+    {
+        "key": "aigc_multi_channel",
+        "name": "多平台分发流水线",
+        "desc": "对已发布条目批量生成公众号/小红书/抖音文案（只产出文本，人工发布）。",
+        "input_schema": [
+            {"key": "entry_id", "label": "条目 ID", "required": True},
+        ],
+        "graph": {
+            "nodes": [
+                {"id": "n1", "type": "channel.batch_rewrite", "title": "跨平台批量改写",
+                 "x": 120, "y": 80,
+                 "params": {"entry_id": "{{input.entry_id}}",
+                            "channels": "wechat,xiaohongshu,douyin", "lang": "zh-CN"}},
+            ],
+            "edges": [],
+            "inputs": [{"key": "entry_id", "label": "条目 ID", "required": True}],
+        },
+    },
 ]
 
 # ---------------------------------------------------------------------------

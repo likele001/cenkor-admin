@@ -267,6 +267,8 @@ class TemplateContext:
             "updated_at": _iso(row.updated_at),
             "view_count": row.view_count or 0,
             "sort": row.sort or 0,
+            "is_top": bool(getattr(row, "is_top", False)),
+            "is_recommended": bool(getattr(row, "is_recommended", False)),
             "ai_generated": row.ai_origin is not None,
             "content": content,
             "custom_fields": dict(row.custom_fields or {}),
@@ -447,7 +449,12 @@ class TemplateContext:
         desc = sort.startswith("-")
         field = _SORT_FIELDS.get(sort.lstrip("-"), "published_at")
         col = getattr(models.Entry, field, models.Entry.published_at)
-        stmt = stmt.order_by(col.desc().nullslast() if desc else col.asc().nullsfirst(), models.Entry.id.desc())
+        # 置顶永远排前面；同组内再按调用方指定的字段排
+        stmt = stmt.order_by(
+            models.Entry.is_top.desc(),
+            col.desc().nullslast() if desc else col.asc().nullsfirst(),
+            models.Entry.id.desc(),
+        )
         rows = self.session.execute(stmt.limit(limit).offset(offset)).scalars().all()
         cards = [self._entry_card(r) for r in rows]
         return self._attach_tags(cards)

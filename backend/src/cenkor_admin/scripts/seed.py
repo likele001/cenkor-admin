@@ -130,6 +130,7 @@ DEFAULT_MENUS = [
     ("cms:ai-ask", "cms-ai-center", "问答自测", "✨", "/cms/ai-ask", 48),
     ("cms:ai-gaps", "cms-ai-center", "选题缺口", "✨", "/cms/ai-gaps", 49),
     ("cms:content-analytics", "cms-ai-center", "内容效果", "✨", "/cms/analytics", 50),
+    ("cms:operations", "cms-ai-center", "运营看板", "✨", "/cms/operations", 49),
     ("cms:publish-channels", "cms-ai-center", "分发渠道", "✨", "/cms/publish-channels", 51),
     ("cms:ai-usage", "cms-ai-center", "AI 用量", "✨", "/cms/ai-usage", 52),
     ("cms:ai-memory", "cms-ai-center", "AI 记忆", "✨", "/cms/ai-memory", 53),

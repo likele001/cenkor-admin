@@ -141,6 +141,8 @@ CARD = """<a class="card" href="{{ r.url }}">
     <h3>{{ r.title }}</h3>
     {% if r.excerpt %}<p class="card-desc">{{ r.excerpt }}</p>{% endif %}
     <div class="card-meta">
+      {% if r.is_top %}<span class="chip-top">置顶</span>{% endif %}
+      {% if r.is_recommended %}<span class="chip-rec">推荐</span>{% endif %}
       {% if r.category %}<span class="chip-plain">{{ r.category.name }}</span>{% endif %}
       {% if theme.show_date and r.published_at %}
       <time datetime="{{ r.published_at }}">{{ r.published_at|date }}</time>
@@ -217,6 +219,8 @@ main.container { padding-top: 40px; padding-bottom: 64px; }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
 .chip { display: inline-block; padding: 2px 10px; border-radius: 3px; background: #eef4f0; color: var(--brand); font-size: 12.5px; }
 .chip-plain { color: var(--muted); font-size: 12.5px; }
+.chip-top { background: #b42318; color: #fff; font-size: 11.5px; padding: 2px 6px; border-radius: 3px; }
+.chip-rec { background: #1f6f5c; color: #fff; font-size: 11.5px; padding: 2px 6px; border-radius: 3px; }
 .badge { display: inline-block; padding: 2px 9px; border-radius: 3px; background: #f7f0e4; color: #96702f; font-size: 12.5px; }
 
 /* 列表：条目式，不是卡片网格 */
@@ -307,6 +311,8 @@ DETAIL = """{% extends "layout.html" %}
   <header class="post-head">
     <h1>{{ item.title }}</h1>
     <div class="post-meta">
+      {% if item.is_top %}<span class="chip-top">置顶</span>{% endif %}
+      {% if item.is_recommended %}<span class="chip-rec">推荐</span>{% endif %}
       {% if item.category %}<a class="chip" href="{{ item.category.url }}">{{ item.category.name }}</a>{% endif %}
       {% if item.published_at %}<time datetime="{{ item.published_at }}">{{ item.published_at|date }}</time>{% endif %}
       {% if item.view_count %}<span class="muted">{{ item.view_count }} 次阅读</span>{% endif %}

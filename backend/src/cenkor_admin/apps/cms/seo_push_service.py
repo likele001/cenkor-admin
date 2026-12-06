@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -22,7 +22,7 @@ from cenkor_admin.core.hooks import hook
 
 MAX_ATTEMPTS = 3
 INDEXNOW_URL = "https://api.indexnow.org/indexnow"
-BAIDU_URL = "http://data.6.zz.baidu.com/urls"
+BAIDU_URL = "http://data.zz.baidu.com/urls"
 _bg: set[asyncio.Task] = set()
 
 
@@ -200,3 +200,80 @@ async def stats(db: AsyncSession, site_id: int) -> dict[str, Any]:
             for r in recent_failed
         ],
     }
+
+
+# ---------------------------------------------------------------------------
+# 每日补推：发布超过 30 天、且近 30 天没有成功推送记录的条目重新入队
+# ---------------------------------------------------------------------------
+REPUSH_AFTER_DAYS = 30
+_last_repush_day = None
+
+
+@hook("scheduler.tick")
+async def _hook_daily_repush() -> None:
+    """一天只跑一次；放后台任务，别让第三方接口拖住调度循环。"""
+    global _last_repush_day
+    today = datetime.now(UTC).date()
+    if _last_repush_day == today:
+        return
+    _last_repush_day = today
+    try:
+        task = asyncio.create_task(_repush_stale())
+        _bg.add(task)
+        task.add_done_callback(_bg.discard)
+    except Exception:
+        pass
+
+
+async def _repush_stale() -> None:
+    from cenkor_admin.core.db import AsyncSessionLocal
+
+    cutoff = datetime.now(UTC) - timedelta(days=REPUSH_AFTER_DAYS)
+    async with AsyncSessionLocal() as db:
+        rows = (
+            await db.execute(
+                select(models.Entry.id, models.Entry.slug, models.Entry.site_id).where(
+                    models.Entry.deleted_at.is_(None),
+                    models.Entry.status == "published",
+                    models.Entry.published_at.is_not(None),
+                    models.Entry.published_at <= cutoff,
+                ).limit(200)
+            )
+        ).all()
+        if not rows:
+            return
+
+        grouped: dict[int, list[str]] = {}
+        for r in rows:
+            domain = (await _domain(db, r.site_id)).strip().rstrip("/")
+            if not domain or not r.slug:
+                continue
+            base = domain if domain.startswith(("http://", "https://")) else f"https://{domain}"
+            grouped.setdefault(r.site_id, []).append(f"{base}/{r.slug.lstrip('/')}")
+        if not grouped:
+            return
+
+        # 近 30 天已成功推送过的不再重复推，避免每天把同一批 URL 刷一遍
+        all_urls = [u for urls in grouped.values() for u in urls]
+        recent = set(
+            (
+                await db.execute(
+                    select(SeoPushJob.url).where(
+                        SeoPushJob.url.in_(all_urls),
+                        SeoPushJob.status == "success",
+                        SeoPushJob.sent_at.is_not(None),
+                        SeoPushJob.sent_at >= cutoff,
+                    )
+                )
+            ).scalars().all()
+        )
+
+        total = 0
+        for site_id, urls in grouped.items():
+            fresh = [u for u in urls if u not in recent]
+            if fresh:
+                total += await enqueue(db, site_id, fresh, engine="indexnow")
+        if total:
+            from loguru import logger
+
+            logger.info("seo.repush_stale enqueued={}", total)

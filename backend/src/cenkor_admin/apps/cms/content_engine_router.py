@@ -899,6 +899,8 @@ async def list_entries(
     # =精确匹配某类 AI 来源。不传 = 全部。
     ai_origin: str | None = Query(None),
     origin: str | None = Query(None),
+    is_top: bool | None = Query(None),
+    is_recommended: bool | None = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
 ):
@@ -931,10 +933,47 @@ async def list_entries(
     if origin:
         # 来源筛选：member=会员投稿，admin/空=后台录入
         conds.append(models.Entry.origin == origin)
-    stmt = select(models.Entry).where(*conds).order_by(models.Entry.sort, models.Entry.id.desc())
+    if is_top is not None:
+        conds.append(models.Entry.is_top.is_(is_top))
+    if is_recommended is not None:
+        conds.append(models.Entry.is_recommended.is_(is_recommended))
+    stmt = select(models.Entry).where(*conds).order_by(
+        models.Entry.is_top.desc(), models.Entry.sort, models.Entry.id.desc()
+    )
     data = await paginate(db, stmt, page=page, page_size=page_size)
+    items = [_entry_to_dict(e) for e in data["items"]]
+
+    # 列表里的 URL 要能直接点开前台详情页：按当前站点规则算一次规范地址。
+    # 规则有缓存，栏目链一次性查全表，20 条不会产生明显开销。
+    from cenkor_admin.core.site_scope import current_site_id
+    sid = current_site_id() or 1
+    site = await db.get(models.Site, sid)
+    base = f"https://{site.domain}".rstrip("/") if site is not None and site.domain else ""
+    if base:
+        rules = await url_resolver.load_rules(db, sid)
+        chains = await url_resolver.category_chains(db, sid)
+        cat_rows = (await db.execute(
+            select(models.Category.id, models.Category.slug).where(models.Category.site_id == sid)
+        )).all()
+        cat_slugs = {r.id: r.slug for r in cat_rows}
+        ct_keys = {
+            c.id: c.key
+            for c in (await db.execute(select(models.ContentType))).scalars().all()
+        }
+        for e, d in zip(data["items"], items, strict=False):
+            d["public_url"] = base + url_resolver.detail_url(
+                rules,
+                ct_keys.get(e.content_type_id, "article"),
+                slug=e.slug,
+                entry_id=e.id,
+                catdir=chains.get(e.category_id),
+                cat=cat_slugs.get(e.category_id),
+                category_id=e.category_id,
+                published=e.published_at,
+                url_path=e.url_path,
+            )
     return {
-        "items": [_entry_to_dict(e) for e in data["items"]],
+        "items": items,
         "total": data["total"],
         "page": data["page"],
         "page_size": data["page_size"],
@@ -987,6 +1026,8 @@ async def create_entry(
         scheduled_at=_parse_dt(body.get("scheduled_at")),
         expire_at=_parse_dt(body.get("expire_at")),
         sort=body.get("sort", 0),
+        is_top=bool(body.get("is_top", False)),
+        is_recommended=bool(body.get("is_recommended", False)),
         url_path=url_path,
     )
     db.add(obj)
@@ -1059,7 +1100,7 @@ async def update_entry(
     tag_ids = body.pop("tag_ids", None)
     old_status = obj.status  # [P2C] 判断是否发生了「变成已发布」
     old_slug = obj.slug      # [P2] slug 改了要连旧文件一起清
-    for k in ("title", "slug", "content", "custom_fields", "seo", "category_id", "status", "sort"):
+    for k in ("title", "slug", "content", "custom_fields", "seo", "category_id", "status", "sort", "is_top", "is_recommended"):
         if k in body:
             setattr(obj, k, body[k])
     for k in ("published_at", "scheduled_at", "expire_at"):
@@ -1400,19 +1441,27 @@ async def batch_delete_entries(body: dict, db: AsyncSession = Depends(get_db)):
 async def batch_update_entry_status(body: dict, db: AsyncSession = Depends(get_db)):
     ids = body.get("ids") or []
     new_status = body.get("status")
-    if not isinstance(ids, list) or not ids or new_status not in ("draft", "published", "archived"):
+    flags = {k: body[k] for k in ("is_top", "is_recommended") if k in body}
+    if not isinstance(ids, list) or not ids or (not new_status and not flags):
         raise HTTPException(400, "参数错误")
+    if new_status and new_status not in ("draft", "published", "archived"):
+        raise HTTPException(400, "状态参数错误")
+    values: dict = {}
+    if new_status:
+        values["status"] = new_status
+    for k, v in flags.items():
+        values[k] = bool(v)
     rows = (await db.execute(
         select(models.Entry.slug, models.Entry.site_id).where(models.Entry.id.in_(ids))
     )).all()
     await db.execute(
-        update(models.Entry).where(models.Entry.id.in_(ids)).values(status=new_status)
+        update(models.Entry).where(models.Entry.id.in_(ids)).values(**values)
     )
     await db.commit()
-    # [P2] 批量下线要撤静态页；批量上线要删掉可能的旧文件让下次访问重建
+    # [P2] 批量下线要撤静态页；改状态/置顶/推荐都要让列表页下次访问重建
     for site_id in {r.site_id for r in rows}:
         await _purge_static(db, site_id, [r.slug for r in rows if r.site_id == site_id])
-    return {"updated": len(ids), "status": new_status}
+    return {"updated": len(ids), **values}
 
 
 # ---- 定时发布调度：手动触发（M2·P1 2.5） ----
@@ -1999,6 +2048,8 @@ def _entry_to_dict(e: models.Entry) -> dict:
         "scheduled_at": e.scheduled_at.isoformat() if e.scheduled_at else None,
         "expire_at": e.expire_at.isoformat() if e.expire_at else None,
         "sort": e.sort,
+        "is_top": bool(getattr(e, "is_top", False)),
+        "is_recommended": bool(getattr(e, "is_recommended", False)),
         "view_count": e.view_count,
         "url_path": e.url_path,
         "seo": e.seo or {},

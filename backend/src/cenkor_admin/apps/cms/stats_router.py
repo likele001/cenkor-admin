@@ -14,6 +14,7 @@ from typing import Any
 
 import structlog
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cenkor_admin.api.deps import get_current_user
@@ -125,4 +126,85 @@ async def tracking_setup(
         ],
         "events": list(tracking.EVENT_TYPES),
         "quota_per_ip_per_day": tracking.IP_DAILY_QUOTA,
+    }
+
+
+@router.get("/stats/production", summary="内容生产与分发总览")
+async def stats_production(
+    days: int = Query(default=7, ge=1, le=90),
+    db: AsyncSession = Depends(get_db),
+    user: auth_models.User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """一屏看：产量、AI 用量、采集、推送、工作流。
+
+    这一页不替代「内容效果」——它回答的是「机器今天干了多少活」，
+    而不是「读者看了多少」。两者口径分开，避免用一个数字解释两种问题。
+    """
+    interval = f"{int(days)} days"
+
+    entry_rows = (
+        await db.execute(
+            text(
+                """
+                SELECT status, COUNT(*) AS n
+                FROM cms_entries
+                WHERE deleted_at IS NULL
+                GROUP BY status
+                """
+            )
+        )
+    ).all()
+    new_in_window = (
+        await db.execute(
+            text(
+                "SELECT COUNT(*) AS n FROM cms_entries "
+                "WHERE deleted_at IS NULL AND created_at >= NOW() - (:interval)::interval"
+            ),
+            {"interval": interval},
+        )
+    ).scalar() or 0
+
+    push_rows = (
+        await db.execute(
+            text("SELECT status, COUNT(*) AS n FROM cms_seo_push_queue GROUP BY status")
+        )
+    ).all()
+
+    ai_rows = (
+        await db.execute(
+            text(
+                """
+                SELECT kind, COUNT(*) AS n, COALESCE(SUM(cost), 0) AS cost
+                FROM cms_ai_generations
+                WHERE created_at >= NOW() - (:interval)::interval
+                GROUP BY kind
+                ORDER BY n DESC
+                """
+            ),
+            {"interval": interval},
+        )
+    ).all()
+
+    wf_rows = (
+        await db.execute(
+            text("SELECT status, COUNT(*) AS n FROM cms_workflow_runs GROUP BY status")
+        )
+    ).all()
+
+    collect_pending = (
+        await db.execute(
+            text("SELECT COUNT(*) AS n FROM collect_items WHERE status = 'pending'")
+        )
+    ).scalar() or 0
+
+    return {
+        "days": days,
+        "entries": {r.status: r.n for r in entry_rows},
+        "new_in_window": int(new_in_window),
+        "push": {r.status: r.n for r in push_rows},
+        "ai": [
+            {"kind": r.kind, "count": r.n, "cost": float(r.cost or 0)} for r in ai_rows
+        ],
+        "workflow": {r.status: r.n for r in wf_rows},
+        "collect_pending": int(collect_pending),
     }
