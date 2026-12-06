@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from cenkor_admin.apps.cms.themes import _blog, _corporate, _default, _landing
+from cenkor_admin.apps.cms.themes import _blog, _corporate, _default, _landing, _newsroom
 
 __all__ = ["DEFAULT_THEME", "MANIFESTS", "THEMES", "THEME_MODULES"]
 
@@ -41,6 +41,7 @@ _MODULES: dict[str, Any] = {
     "blog": _blog,
     "corporate": _corporate,
     "landing": _landing,
+    "newsroom": _newsroom,
 }
 
 # 主题 → 该主题的自有文件（不含 default 回落的那些）
