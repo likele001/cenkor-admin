@@ -358,7 +358,7 @@ async function doTranslate() {
     const { data } = await api.post(`/api/v1/cms/ai/entries/${entryId.value}/translate`, {
       langs: targetLangs.value,
       overwrite: overwrite.value,
-    })
+    }, { timeout: 180_000 })
     translateResult.value = data.results || {}
   } catch (e: any) {
     errorMsg.value = errText(e)
@@ -374,7 +374,7 @@ async function doSeo() {
   notice.value = ''
   seoResult.value = null
   try {
-    const { data } = await api.post(`/api/v1/cms/ai/entries/${entryId.value}/seo`, { lang: 'zh-CN' })
+    const { data } = await api.post(`/api/v1/cms/ai/entries/${entryId.value}/seo`, { lang: 'zh-CN' }, { timeout: 180_000 })
     seoResult.value = data.seo || data
   } catch (e: any) {
     errorMsg.value = errText(e)

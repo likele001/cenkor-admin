@@ -218,3 +218,6 @@ frontend/portal-web/
 /.trae/
 # 主题模板工作区（静态预览、主题源码、打包 zip）：仅本地使用，不进 git。
 www/
+
+# IDE 分享截图等临时产物（Trae/Cursor 拖拽生成）
+trae-share-*.png

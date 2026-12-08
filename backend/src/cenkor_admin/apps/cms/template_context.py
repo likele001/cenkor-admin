@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from markupsafe import Markup
-from sqlalchemy import create_engine, func, or_, select
+from sqlalchemy import create_engine, func, or_, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from cenkor_admin.apps.cms import models, url_resolver, widget_sandbox
@@ -519,8 +519,42 @@ class TemplateContext:
         kind = item.get("type") or "article"
         cat = item.get("category") or {}
         out: list[dict[str, Any]] = []
-        if cat.get("slug"):
-            out = self.content_list(kind, limit=limit, category=cat["slug"], exclude=item.get("id"))
+        # 标签内链优先：共享标签越多的文章越相关（关键词标签是站内链网络的骨架）
+        if item.get("id"):
+            try:
+                id_rows = self.session.execute(
+                    text(
+                        """
+                        SELECT b.content_id
+                          FROM cms_content_tags a
+                          JOIN cms_content_tags b
+                            ON b.tag_id = a.tag_id AND b.content_id <> a.content_id
+                          JOIN cms_entries e ON e.id = b.content_id
+                         WHERE a.content_id = :cid
+                           AND e.site_id = :sid
+                           AND e.status = 'published'
+                           AND e.deleted_at IS NULL
+                         GROUP BY b.content_id
+                         ORDER BY COUNT(*) DESC, MAX(e.published_at) DESC NULLS LAST
+                         LIMIT :lim
+                        """
+                    ),
+                    {"cid": item["id"], "sid": self.site_id, "lim": limit},
+                ).all()
+                ids = [r[0] for r in id_rows]
+                if ids:
+                    rows = self.session.execute(
+                        select(models.Entry).where(models.Entry.id.in_(ids))
+                    ).scalars().all()
+                    order = {eid: i for i, eid in enumerate(ids)}
+                    rows = sorted(rows, key=lambda r: order.get(r.id, 99))
+                    out = self._attach_tags([self._entry_card(r) for r in rows])
+            except Exception:
+                out = []
+        if len(out) < limit and cat.get("slug"):
+            seen_ids = {c["id"] for c in out} | {item.get("id")}
+            more = self.content_list(kind, limit=limit, category=cat["slug"], exclude=item.get("id"))
+            out.extend([c for c in more if c["id"] not in seen_ids][: limit - len(out)])
         if len(out) < limit:
             seen = {c["id"] for c in out} | {item.get("id")}
             extra = self.content_list(kind, limit=limit * 2)

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 const { t } = useI18n()
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '@/lib/api'
 import { getSiteId, setSiteId } from '@/lib/site'
@@ -170,12 +170,16 @@ async function copyCmd(text: string, idx: number) {
   }
 }
 
-// 站点级自动化开关
+// 站点级功能开关（访客功能 + 自动化）
 const featOpen = ref(false)
 const featSite = ref<Site | null>(null)
 const featSaving = ref(false)
 const features = ref<Record<string, boolean>>({})
 const featLabels = ref<Record<string, string>>({})
+// 面向访客的功能默认关闭、最常找（评论/投稿），排前面单独分组；其余归「自动化」
+const VISITOR_KEYS = ['comments', 'member_post']
+const featVisitor = computed(() => VISITOR_KEYS.filter((k) => k in features.value))
+const featAuto = computed(() => Object.keys(features.value).filter((k) => !VISITOR_KEYS.includes(k)))
 
 async function openFeatures(s: Site) {
   featSite.value = s
@@ -199,7 +203,7 @@ async function saveFeatures() {
     const { data } = await api.put(`/api/v1/cms/sites/${featSite.value.id}/features`, features.value)
     features.value = data.features
     featOpen.value = false
-    notice.value = t('sites.自动化开_1m6wuh')
+    notice.value = t('sites.开关已保存_t5n2wd')
   } catch (e: any) {
     const detail = e?.response?.data?.detail
     error.value = typeof detail === 'string' ? detail : t("aiMemory.saveFailed")
@@ -452,7 +456,7 @@ onMounted(() => {
             <td class="px-3 py-2 text-right whitespace-nowrap space-x-2">
               <button class="text-sky-600 hover:underline" @click="enter(s)">{{ t("sites.进入_owyy") }}</button>
               <button class="text-ink-600 hover:underline" @click="openDomain(s)">{{ t("sites.域名状态_bfuuft") }}</button>
-              <button class="text-ink-600 hover:underline" @click="openFeatures(s)">{{ t("sites.开关_gltf") }}</button>
+              <button class="text-ink-600 hover:underline" @click="openFeatures(s)">{{ t("sites.功能开关_k2w8qa") }}</button>
               <button class="text-ink-600 hover:underline" @click="openAiQuota(s)">AI 配额</button>
               <button class="text-ink-600 hover:underline" @click="openEdit(s)">{{ t("sites.edit") }}</button>
               <button class="text-red-600 hover:underline" @click="remove(s)">{{ t("sites.delete") }}</button>
@@ -608,17 +612,31 @@ onMounted(() => {
 
     <div v-if="featOpen" class="fixed inset-0 z-40 bg-black/30 flex items-center justify-center p-4" @click.self="featOpen = false">
       <div class="bg-white rounded-lg shadow-lg w-full max-w-md p-5 space-y-3">
-        <h2 class="font-semibold text-ink-900">{{ t('sites.自动化开_440ned', { name: featSite?.name }) }}</h2>
-        <p class="text-xs text-ink-400">{{ t("sites.关掉哪个_86xii1") }}</p>
+        <h2 class="font-semibold text-ink-900">{{ t('sites.功能开关面_q9x3tp', { name: featSite?.name }) }}</h2>
+        <p class="text-xs text-ink-400">{{ t("sites.开关说明_m4v7rc") }}</p>
         <div class="space-y-2">
-          <label
-            v-for="(_val, key) in features"
-            :key="key"
-            class="flex items-center justify-between gap-3 rounded-md border border-ink-200 px-3 py-2"
-          >
-            <span class="text-sm text-ink-700">{{ featLabels[key] || key }}</span>
-            <input v-model="features[key]" type="checkbox" class="h-4 w-4" />
-          </label>
+          <template v-if="featVisitor.length">
+            <div class="text-xs font-medium text-ink-400 pt-1">{{ t("sites.访客功能_p8s4kd") }}</div>
+            <label
+              v-for="key in featVisitor"
+              :key="key"
+              class="flex items-center justify-between gap-3 rounded-md border border-ink-200 px-3 py-2"
+            >
+              <span class="text-sm text-ink-700">{{ featLabels[key] || key }}</span>
+              <input v-model="features[key]" type="checkbox" class="h-4 w-4" />
+            </label>
+          </template>
+          <template v-if="featAuto.length">
+            <div class="text-xs font-medium text-ink-400 pt-1">{{ t("sites.自动化_r3n6vb") }}</div>
+            <label
+              v-for="key in featAuto"
+              :key="key"
+              class="flex items-center justify-between gap-3 rounded-md border border-ink-200 px-3 py-2"
+            >
+              <span class="text-sm text-ink-700">{{ featLabels[key] || key }}</span>
+              <input v-model="features[key]" type="checkbox" class="h-4 w-4" />
+            </label>
+          </template>
         </div>
         <div class="flex justify-end gap-2 pt-1">
           <button class="btn text-sm" @click="featOpen = false">{{ t("sites.cancel") }}</button>

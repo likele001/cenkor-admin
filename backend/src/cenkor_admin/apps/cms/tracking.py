@@ -102,6 +102,10 @@ def _slug_from_path(path: str) -> str | None:
     if not path:
         return None
     seg = path.split("?")[0].split("#")[0].rstrip("/").rsplit("/", 1)[-1]
+    # 详情页常带 .html/.htm 后缀（如 /news/foo.html）：先剥掉再判，
+    # 其他扩展名（.css/.js/.png 等静态资源）依旧拒绝，防止乱关联。
+    if seg.lower().endswith((".html", ".htm")):
+        seg = seg.rsplit(".", 1)[0]
     if not seg or "." in seg:
         return None
     if not _SLUG_RE.match(seg):
@@ -109,7 +113,9 @@ def _slug_from_path(path: str) -> str | None:
     return seg
 
 
-async def _resolve_entry_ids(db: AsyncSession, paths: list[str]) -> dict[str, int]:
+async def _resolve_entry_ids(
+    db: AsyncSession, paths: list[str], *, site_id: int | None = None
+) -> dict[str, int]:
     """把 slug 批量翻译成 entry_id。
 
     前端没给 entry_id 时，用 URL 最后一段当 slug 反查。这一步是「零前端改动
@@ -137,12 +143,20 @@ async def _resolve_entry_ids(db: AsyncSession, paths: list[str]) -> dict[str, in
     if todo:
         from cenkor_admin.apps.cms import models as cms_models
 
-        res = await db.execute(
-            select(cms_models.Entry.slug, cms_models.Entry.id).where(
-                cms_models.Entry.slug.in_(todo),
-                cms_models.Entry.deleted_at.is_(None),
-            )
+        # slug 反查必须跨站：埋点 POST 打到 admin 域名，站点上下文是 admin
+        # 的当前站（1），site_scope 的行级过滤会把其他站的文章全滤掉，
+        # entry_id 永远挂不上。这里显式按上报方传来的 site_id 过滤，
+        # 既绕开自动隔离又不破坏「只认本站条目」的语义。
+        stmt = select(cms_models.Entry.slug, cms_models.Entry.id).where(
+            cms_models.Entry.slug.in_(todo),
+            cms_models.Entry.deleted_at.is_(None),
         )
+        if site_id is not None:
+            stmt = stmt.where(cms_models.Entry.site_id == site_id)
+        from cenkor_admin.core.site_scope import site_scope_bypass
+
+        with site_scope_bypass():
+            res = await db.execute(stmt)
         found = {r[0]: r[1] for r in res.all() if r[0]}
         for slug in todo:
             eid = found.get(slug)
@@ -220,7 +234,9 @@ async def record_batch(
 
     # 3) 没带 entry_id 的，用 slug 反查
     need = [e["path"] for e in cleaned if not e["entry_id"]]
-    slug_map = await _resolve_entry_ids(db, need) if need else {}
+    slug_map = (
+        await _resolve_entry_ids(db, need, site_id=site_id) if need else {}
+    )
     for e in cleaned:
         if not e["entry_id"]:
             s = _slug_from_path(e["path"])

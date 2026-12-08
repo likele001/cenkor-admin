@@ -51,6 +51,7 @@ _PAGE_HANDLERS: tuple[tuple[str, str], ...] = (
     ("/p/{slug}", "single_page"),
     ("/preview/{token}", "preview_entry_html"),
     ("/sitemap.xml", "sitemap_xml"),
+    ("/robots.txt", "robots_txt"),
     ("/llms.txt", "llms_txt"),
     ("/rss.xml", "rss_xml"),
 )

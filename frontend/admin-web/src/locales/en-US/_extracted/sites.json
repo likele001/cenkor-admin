@@ -70,5 +70,11 @@
   "还没有站_8bcxuo": "No sites yet",
   "进入_owyy": "Enter",
   "重新检测_itfjgu": "Check again",
-  "页面_qrgt": "Pages"
+  "页面_qrgt": "Pages",
+  "功能开关_k2w8qa": "Feature switches",
+  "功能开关面_q9x3tp": "Feature switches · {name}",
+  "开关说明_m4v7rc": "Visitor-facing features (comments, member posts) are off by default — enable them here. Automation switches default to on; switching one off stops only that chain.",
+  "访客功能_p8s4kd": "Visitor features",
+  "自动化_r3n6vb": "Automation",
+  "开关已保存_t5n2wd": "Feature switches saved"
 }

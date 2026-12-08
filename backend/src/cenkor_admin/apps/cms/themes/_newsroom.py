@@ -60,8 +60,9 @@ LAYOUT = """<!DOCTYPE html>
 {% include "partials/meta.html" %}
 {% block head %}{% endblock %}
 <style>{{ theme_css|safe }}</style>
-<style>:root{--brand:{{ theme.brand_color }};--ink:{{ theme.ink_color }}}</style>
+<style>:root{--brand:{{ theme.brand_color or '#b42318' }};--ink:{{ theme.ink_color or '#17130f' }}}</style>
 {% if is_home and page.home_blocks_css %}<style>{{ page.home_blocks_css|safe }}</style>{% endif %}
+<script src="/api/v1/public/track.js" data-site="{{ site.id }}" defer></script>
 </head>
 <body>
 {% include "partials/header.html" %}
@@ -76,7 +77,7 @@ LAYOUT = """<!DOCTYPE html>
 
 HEADER = """<div class="topbar">
   <div class="topbar-inner">
-    <span class="topbar-date">{{ now.strftime('%Y 年 %m 月 %d 日') }}</span>
+    <span class="topbar-date">新闻资讯 · 每日更新</span>
     <span class="topbar-tag">权威 · 深度 · 可读</span>
   </div>
 </div>
@@ -127,7 +128,7 @@ FOOTER = """<footer class="site-footer">
     </div>
   </div>
   <div class="footer-bottom">
-    <span>{% if theme.icp_no %}{{ theme.icp_no }} · {% endif %}{{ (site['brand.name'] or site.name) }}</span>
+    <span>{% if theme.icp_no is defined and theme.icp_no %}{{ theme.icp_no }} · {% endif %}{{ (site['brand.name'] or site.name) }}</span>
     <span><a href="{{ base_url }}/llms.txt">llms.txt</a></span>
   </div>
 </footer>
@@ -156,7 +157,8 @@ CARD = """<a class="news-row" href="{{ r.url }}">
 </a>
 """
 
-RAIL = """{% if theme.show_rail %}
+RAIL = """{% set show_rail = theme.show_rail if theme.show_rail is defined else true %}
+{% if show_rail %}
 <aside class="col-rail">
   {% set stype = page.content_type_key if page.content_type_key is defined and page.content_type_key else 'news' %}
   {% set pool = content_list(stype, limit=30) %}
@@ -211,8 +213,9 @@ RAIL = """{% if theme.show_rail %}
 """
 
 LIST = """{% extends "layout.html" %}
+{% set show_hero = theme.show_hero if theme.show_hero is defined else true %}
 {% block hero %}
-{% if is_home and theme.show_hero %}
+{% if is_home and show_hero %}
 {% set slides = items[:4] %}
 <section class="hero" aria-label="焦点内容">
   {% if slides %}
@@ -235,8 +238,8 @@ LIST = """{% extends "layout.html" %}
   </div>
   {% else %}
   <div class="hero-empty">
-    <h2>{{ theme.hero_title }}</h2>
-    <p>{{ theme.hero_subtitle }}</p>
+    <h2>{{ theme.hero_title if theme.hero_title is defined else '今日要闻' }}</h2>
+    <p>{{ theme.hero_subtitle if theme.hero_subtitle is defined else '关注行业变化，读懂趋势背后的逻辑。' }}</p>
   </div>
   {% endif %}
 </section>
@@ -307,8 +310,8 @@ DETAIL = """{% extends "layout.html" %}
           {% if item.is_top %}<span class="flag flag-top">置顶</span>{% endif %}
           {% if item.is_recommended %}<span class="flag flag-rec">推荐</span>{% endif %}
           {% if item.category %}<a class="kicker" href="{{ item.category.url }}">{{ item.category.name }}</a>{% endif %}
-          <span>来源：{{ (item.custom_fields.source if item.custom_fields is defined and item.custom_fields.source else theme.default_source) }}</span>
-          <span>作者：{{ (item.custom_fields.author if item.custom_fields is defined and item.custom_fields.author else theme.default_author) }}</span>
+          <span>来源：{{ (item.custom_fields.source if item.custom_fields is defined and item.custom_fields.source else (theme.default_source if theme.default_source is defined else '本站编辑部')) }}</span>
+          <span>作者：{{ (item.custom_fields.author if item.custom_fields is defined and item.custom_fields.author else (theme.default_author if theme.default_author is defined else '编辑组')) }}</span>
           {% if item.published_at %}<time datetime="{{ item.published_at }}">{{ item.published_at|date }}</time>{% endif %}
           <span>{{ item.view_count or 0 }} 阅读</span>
           {% if item.ai_generated %}<span class="badge">AI 辅助 · 人工审核</span>{% endif %}
@@ -332,7 +335,8 @@ DETAIL = """{% extends "layout.html" %}
       {% endif %}
     </article>
 
-    {% set rel = related(item, 4) %}
+    {% set rel_hit = related(item, 4) %}
+    {% set rel = rel_hit if rel_hit else content_list((item.type if item.type is defined else 'news'), limit=4, exclude=item.id) %}
     {% if rel %}
     <section class="related">
       <div class="section-head"><h2>相关阅读</h2><span>继续了解</span></div>
@@ -348,10 +352,12 @@ DETAIL = """{% extends "layout.html" %}
     </section>
     {% endif %}
 
+    {% if feature('comments') %}
     <section class="comments-wrap" id="comments">
       <div class="section-head"><h2>评论</h2><span>理性讨论，友善表达</span></div>
       {% include "partials/comments.html" %}
     </section>
+    {% endif %}
   </div>
   {% include "partials/rail.html" %}
 </div>
@@ -381,7 +387,8 @@ NOT_FOUND = """<!DOCTYPE html>
 <title>{{ page.full_title }}</title>
 <meta name="robots" content="noindex">
 <style>{{ theme_css|safe }}</style>
-<style>:root{--brand:{{ theme.brand_color }};--ink:{{ theme.ink_color }}}</style>
+<style>:root{--brand:{{ theme.brand_color or '#b42318' }};--ink:{{ theme.ink_color or '#17130f' }}}</style>
+<script src="/api/v1/public/track.js" data-site="{{ site.id }}" defer></script>
 </head>
 <body>
 {% include "partials/header.html" %}
@@ -399,8 +406,8 @@ NOT_FOUND = """<!DOCTYPE html>
 
 STYLE = """*,*::before,*::after{box-sizing:border-box}
 :root{
-  --brand:{{ theme.brand_color }};
-  --ink:{{ theme.ink_color }};
+  --brand:#b42318;
+  --ink:#17130f;
   --paper:#faf7f1;
   --card:#ffffff;
   --line:#e7e0d5;

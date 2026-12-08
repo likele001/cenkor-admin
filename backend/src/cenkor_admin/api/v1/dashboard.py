@@ -116,12 +116,23 @@ async def dashboard_stats(db: AsyncSession = Depends(get_db)) -> dict:
         elif 500 <= sc < 600:
             by_status_bucket["5xx"] += int(row.count)
 
+    # 通用内容表 cms_entries 按类型并入计数：采集/发布管线写的都是 entries，
+    # 只看 cms_products/cms_cases/cms_news 旧表会全显示 0。
+    type_rows = (await db.execute(
+        select(cms_models.ContentType.key, func.count())
+        .select_from(cms_models.Entry)
+        .join(cms_models.ContentType, cms_models.ContentType.id == cms_models.Entry.content_type_id)
+        .where(cms_models.Entry.deleted_at.is_(None))
+        .group_by(cms_models.ContentType.key)
+    )).all()
+    by_type = {r.key: int(r[1]) for r in type_rows}
+
     return {
         "overview": {
             "users": int(user_count),
-            "products": int(product_count),
-            "cases": int(case_count),
-            "news": int(news_count),
+            "products": int(product_count) + by_type.get("product", 0),
+            "cases": int(case_count) + by_type.get("case", 0),
+            "news": int(news_count) + by_type.get("news", 0),
             "media": int(media_count),
         },
         "api_calls_trend_7d": trend,

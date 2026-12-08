@@ -1779,5 +1779,11 @@
   "workflowStudio.这步有副_c9m2co": "这步有副作用（会写库/会发布），重试会造重复数据，所以不重试。",
   "workflowStudio.选择工作_sk4h24": "选择工作流…",
   "workflowStudio.重跑_pktg": "重跑",
-  "workflowStudio.重跑失败_iz8o1k": "重跑失败"
+  "workflowStudio.重跑失败_iz8o1k": "重跑失败",
+  "sites.功能开关_k2w8qa": "功能开关",
+  "sites.功能开关面_q9x3tp": "功能开关 · {name}",
+  "sites.开关说明_m4v7rc": "前台评论、会员投稿这类面向访客的功能默认关闭，需要在这里手动打开；自动化开关默认全开，关掉哪条就停哪条。",
+  "sites.访客功能_p8s4kd": "访客功能",
+  "sites.自动化_r3n6vb": "自动化",
+  "sites.开关已保存_t5n2wd": "功能开关已保存"
 }

@@ -987,7 +987,9 @@ def _render_preview_html(entry: models.Entry) -> str:
     og = _build_og(item)
     title = _h.escape(item.get("title") or "")
     content = item.get("content") or {}
-    body_html = str(content.get("text") or content.get("html") or "")
+    from cenkor_admin.apps.cms.template_context import _body_html
+
+    body_html = _body_html(content)
     desc = _h.escape(str(og.get("og_description") or ""))
     img = og.get("og_image") or ""
     img_meta = f'<meta property="og:image" content="{_h.escape(img)}" />' if img else ""
@@ -1106,7 +1108,9 @@ async def _render_page_html(
     import json as _json
 
     content = item.get("content") or {}
-    body_html = str(content.get("text") or content.get("html") or "")
+    from cenkor_admin.apps.cms.template_context import _body_html
+
+    body_html = _body_html(content)
     body_html, toc = build_toc(body_html)
 
     raw_title = str(item.get("title") or item.get("name") or "")

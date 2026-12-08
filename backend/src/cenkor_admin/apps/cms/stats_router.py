@@ -10,6 +10,7 @@ AI CMS 的一部分（选题和质检都要吃这些数据），复用 ``cms:ai:
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import structlog
@@ -21,7 +22,9 @@ from cenkor_admin.api.deps import get_current_user
 from cenkor_admin.apps.auth import models as auth_models
 from cenkor_admin.apps.cms import stats as cms_stats
 from cenkor_admin.apps.cms import tracking
+from cenkor_admin.core.config import get_settings
 from cenkor_admin.core.db import get_db
+from cenkor_admin.core.site_scope import current_site_id
 
 log = structlog.get_logger()
 router = APIRouter()
@@ -115,8 +118,12 @@ async def tracking_setup(
     user: auth_models.User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """给运营看的接入说明。技术细节藏在这里，页面上只显示要复制的那一行。"""
+    # 域名与站点都按当前实例/当前站点拼，别写死某个环境（自建站也会看这个指引）
+    base = (get_settings().PUBLIC_BASE_URL or "").rstrip("/")
+    site_id = current_site_id() or 1
+    snippet = f'<script src="{base}/api/v1/public/track.js" data-site="{site_id}" defer></script>'
     return {
-        "snippet": '<script src="https://admin.cenkor.cn/api/v1/public/track.js" data-site="1" defer></script>',
+        "snippet": snippet,
         "notes": [
             "把这段放到官网模板 </head> 前，全站一次即可，不用改业务代码。",
             "内容 ID 会自动按 URL 里的 slug 反查，不需要在模板里写 meta 标签。",
@@ -140,7 +147,8 @@ async def stats_production(
     这一页不替代「内容效果」——它回答的是「机器今天干了多少活」，
     而不是「读者看了多少」。两者口径分开，避免用一个数字解释两种问题。
     """
-    interval = f"{int(days)} days"
+    # asyncpg 绑定 interval 参数只认 timedelta，字符串会 500
+    interval = timedelta(days=int(days))
 
     entry_rows = (
         await db.execute(

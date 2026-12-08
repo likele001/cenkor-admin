@@ -866,7 +866,16 @@ class LLMClient:
             payload.update(extra)
 
         started = time.monotonic()
-        data = await self._post("/images/generations", payload)
+        try:
+            data = await self._post("/images/generations", payload)
+        except LLMUnsupportedError as e:
+            # 服务商不认请求尺寸（如 Kolors 只支持方图/竖图）时退回 1024x1024
+            # 重试一次 —— 方图是各家都支持的公倍数，比直接失败强。
+            if size and size != "1024x1024" and "image_size" in str(e):
+                payload["size"] = "1024x1024"
+                data = await self._post("/images/generations", payload)
+            else:
+                raise
         latency_ms = int((time.monotonic() - started) * 1000)
 
         # 返回形状有两族：OpenAI/火山/Agnes 用 data[]，硅基流动的 Kolors 用
