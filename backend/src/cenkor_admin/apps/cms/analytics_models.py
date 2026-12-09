@@ -135,7 +135,9 @@ class CmsPublishChannel(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
-    __table_args__ = (UniqueConstraint("channel_key", name="uq_publish_channel_key"),)
+    __table_args__ = (
+        UniqueConstraint("site_id", "channel_key", name="uq_publish_channel_key"),
+    )
 
 
 class CmsPublishJob(Base):

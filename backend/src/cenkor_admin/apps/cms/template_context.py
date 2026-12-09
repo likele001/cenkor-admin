@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from markupsafe import Markup
-from sqlalchemy import create_engine, func, or_, select, text
+from sqlalchemy import String, create_engine, exists, func, or_, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from cenkor_admin.apps.cms import models, url_resolver, widget_sandbox
@@ -572,6 +572,16 @@ class TemplateContext:
         if not kw:
             return {"items": [], "total": 0, "page": page, "total_pages": 0, "kw": kw}
         like = f"%{kw}%"
+        # 标签命中：文章标题里不一定有关键词，但标签命中必须能搜到，
+        # 否则详情页/标签云点进来的 ?kw= 全是空结果。
+        tag_hit = exists(
+            select(1).select_from(models.ContentTag).join(
+                models.Tag, models.Tag.id == models.ContentTag.tag_id
+            ).where(
+                models.ContentTag.content_id == models.Entry.id,
+                models.Tag.name.ilike(like),
+            )
+        )
         base = select(models.Entry).where(
             models.Entry.site_id == self.site_id,
             models.Entry.status == "published",
@@ -579,6 +589,9 @@ class TemplateContext:
             or_(
                 models.Entry.title.ilike(like),
                 models.Entry.slug.ilike(like),
+                func.cast(models.Entry.content, String).ilike(like),
+                func.cast(models.Entry.seo, String).ilike(like),
+                tag_hit,
             ),
         )
         total = self.session.execute(select(func.count()).select_from(base.subquery())).scalar_one()
@@ -668,6 +681,21 @@ class TemplateContext:
              "url": self.url("tag", r.slug, entry_id=r.id)}
             for r in rows
         ]
+
+    @cms_api
+    def tag_url(self, name: str) -> str:
+        """标签名 → 标签聚合页地址（拿不到标签时退回站内搜索）。"""
+        from urllib.parse import quote
+
+        row = self.session.execute(
+            select(models.Tag)
+            .where(models.Tag.site_id == self.site_id, models.Tag.name == name)
+            .order_by(models.Tag.id.asc())
+            .limit(1)
+        ).scalars().first()
+        if row is None:
+            return f"{self.url('search')}?kw={quote(str(name))}"
+        return self.url("tag", row.slug, entry_id=row.id)
 
     # ------------------------------------------------------------ 8. nav
 
@@ -1078,6 +1106,7 @@ class TemplateContext:
             "categories": self.categories,
             "category_tree": self.category_tree,
             "tags": self.tags,
+            "tag_url": self.tag_url,
             "nav": self.nav,
             "site": self._site_dict(),
             "site_meta": self.site_meta,

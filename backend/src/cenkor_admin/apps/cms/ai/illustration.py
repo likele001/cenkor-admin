@@ -36,6 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cenkor_admin.apps.cms.ai import prompt_registry as prompts
 from cenkor_admin.apps.cms.ai.copilot import _draft_to_text, _record
 from cenkor_admin.apps.cms.models import Entry, Media
+from cenkor_admin.core.db import AsyncSessionLocal
 from cenkor_admin.core.llm import LLMError, get_llm, get_llm_for
 from cenkor_admin.core.storage import s3
 
@@ -191,7 +192,11 @@ async def generate_for_entry(
     apply: str = "none",
     created_by: int | None = None,
 ) -> dict[str, Any]:
-    """正文 → 图 prompt → 生图 → 落媒体库（可控地应用到条目）。"""
+    """正文 → 图 prompt → 生图 → 落媒体库（可控地应用到条目）。
+
+    自建 DB session，避免外部 session 的 greenlet 上下文丢失导致
+    db.refresh() 失败。entry 仅用于读取属性，内部重新查询以绑定到新 session。
+    """
     if apply not in APPLY_MODES:
         raise ValueError(f"apply 非法：{apply}")
     if aspect not in ASPECTS:
@@ -199,91 +204,102 @@ async def generate_for_entry(
     if style not in STYLES:
         style = "photo"
 
-    size = ASPECTS[aspect]["size"]
-    prompt, alt = await _make_prompt(db, entry, hint, style)
+    # 缓存 entry 的属性值，因为内部 session 会重新查询
+    _entry_id = entry.id
+    _entry_site_id = entry.site_id or 1
 
-    # 风格词拼在最后：模型对结尾的指令更敏感，「不要文字」放队尾命中率更高
-    full_prompt = f"{prompt}。{STYLES[style]}，主体清晰，构图简洁"
+    async with AsyncSessionLocal() as own_db:
+        # 重新查询 entry 以绑定到新 session
+        fresh_entry = (
+            await own_db.execute(
+                select(Entry).where(Entry.id == _entry_id)
+            )
+        ).scalar_one()
 
-    client = get_llm_for("image")
-    result = await client.generate_image(full_prompt, size=size, n=1, response_format="url")
-    if result.empty:
-        raise LLMError("生图结果为空")
+        size = ASPECTS[aspect]["size"]
+        prompt, alt = await _make_prompt(own_db, fresh_entry, hint, style)
 
-    data, src_url = await _resolve_bytes(result.urls, result.b64)
-    mime = "image/png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
-    ext = _ext_of(data, mime)
+        # 风格词拼在最后：模型对结尾的指令更敏感，「不要文字」放队尾命中率更高
+        full_prompt = f"{prompt}。{STYLES[style]}，主体清晰，构图简洁"
 
-    bucket = await s3.public_bucket()
-    await s3.ensure_bucket(bucket)
-    key = f"{datetime.now().strftime('%Y/%m')}/{uuid.uuid4().hex}.{ext}"
-    await s3.upload_fileobj(bucket, key, io.BytesIO(data), mime)
-    try:
-        url = await s3.public_url(bucket, key)
-    except Exception:
-        url = f"/{bucket}/{key}"
+        client = get_llm_for("image")
+        result = await client.generate_image(full_prompt, size=size, n=1, response_format="url")
+        if result.empty:
+            raise LLMError("生图结果为空")
 
-    width, height = _image_size(data, size)
-    media = Media(
-        site_id=entry.site_id or 1,
-        bucket=bucket,
-        key=key,
-        url=url,
-        mime=mime,
-        size=len(data),
-        width=width,
-        height=height,
-        alt=alt,
-        uploader_id=created_by,
-    )
-    db.add(media)
-    await db.commit()
-    await db.refresh(media)
+        data, src_url = await _resolve_bytes(result.urls, result.b64)
+        mime = "image/png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+        ext = _ext_of(data, mime)
 
-    await _record(
-        db,
-        kind="illustration",
-        target=f"entry:{entry.id}",
-        result=None,
-        params={
+        bucket = await s3.public_bucket()
+        await s3.ensure_bucket(bucket)
+        key = f"{datetime.now().strftime('%Y/%m')}/{uuid.uuid4().hex}.{ext}"
+        await s3.upload_fileobj(bucket, key, io.BytesIO(data), mime)
+        try:
+            url = await s3.public_url(bucket, key)
+        except Exception:
+            url = f"/{bucket}/{key}"
+
+        width, height = _image_size(data, size)
+        media = Media(
+            site_id=_entry_site_id,
+            bucket=bucket,
+            key=key,
+            url=url,
+            mime=mime,
+            size=len(data),
+            width=width,
+            height=height,
+            alt=alt,
+            uploader_id=created_by,
+        )
+        own_db.add(media)
+        await own_db.commit()
+        await own_db.refresh(media)
+
+        await _record(
+            own_db,
+            kind="illustration",
+            target=f"entry:{_entry_id}",
+            result=None,
+            params={
+                "model": result.model,
+                "size": size,
+                "style": style,
+                "bytes": len(data),
+                "upstream": src_url[:200],
+            },
+            created_by=created_by,
+            prompt=full_prompt,
+            latency_ms=result.latency_ms,
+            model=result.model,
+        )
+
+        applied = "none"
+        if apply != "none":
+            applied = await attach_media(own_db, fresh_entry, media, mode=apply)
+
+        logger.info(
+            "cms.illustration.done entry={} media={} bytes={} apply={}",
+            _entry_id,
+            media.id,
+            len(data),
+            applied,
+        )
+        return {
+            "media_id": media.id,
+            "url": media.url,
+            "public_url": public_media_url(media),
+            "mime": media.mime,
+            "width": media.width,
+            "height": media.height,
+            "size": media.size,
+            "alt": media.alt,
+            "prompt": full_prompt,
+            "applied": applied,
             "model": result.model,
-            "size": size,
-            "style": style,
-            "bytes": len(data),
-            "upstream": src_url[:200],
-        },
-        created_by=created_by,
-        prompt=full_prompt,
-        latency_ms=result.latency_ms,
-        model=result.model,
-    )
-
-    applied = "none"
-    if apply != "none":
-        applied = await attach_media(db, entry, media, mode=apply)
-
-    logger.info(
-        "cms.illustration.done entry={} media={} bytes={} apply={}",
-        entry.id,
-        media.id,
-        len(data),
-        applied,
-    )
-    return {
-        "media_id": media.id,
-        "url": media.url,
-        # 前端预览要用这个：url 是对象存储内网地址，浏览器直接加载会裂图
-        "public_url": public_media_url(media),
-        "mime": media.mime,
-        "width": media.width,
-        "height": media.height,
-        "size": media.size,
-        "alt": media.alt,
-        "prompt": full_prompt,
-        "applied": applied,
-        "model": result.model,
-        "latency_ms": result.latency_ms,
-    }
+            "latency_ms": result.latency_ms,
+        }
 
 
 # 云存储的图片处理样式：只缩不放（`>`），1200 宽对正文配图足够。

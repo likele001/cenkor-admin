@@ -695,6 +695,8 @@ async def create_category(
         url_pattern=url_pattern,
         article_pattern=article_pattern,
         template=_validate_url_template_file(body.get("template")),
+        description=body.get("description"),
+        seo=body.get("seo") or {},
     )
     db.add(obj)
     await db.commit()
@@ -712,7 +714,8 @@ async def update_category(
     obj = await db.get(models.Category, cat_id)
     if not obj or obj.deleted_at:
         raise HTTPException(404, "Category not found")
-    for k in ("name", "slug", "icon", "color", "sort", "status", "parent_id"):
+    for k in ("name", "slug", "icon", "color", "sort", "status", "parent_id",
+              "description", "seo"):
         if k in body:
             setattr(obj, k, body[k])
     # 栏目 URL 规则：显式传 None / 空串 = 取消覆盖，回到站点默认
@@ -1975,6 +1978,8 @@ def _category_to_dict(c: models.Category) -> dict:
         "url_pattern": c.url_pattern,
         "article_pattern": getattr(c, "article_pattern", None),
         "template": getattr(c, "template", None),
+        "description": getattr(c, "description", None),
+        "seo": getattr(c, "seo", None) or {},
         "created_at": c.created_at.isoformat() if c.created_at else None,
         "updated_at": c.updated_at.isoformat() if c.updated_at else None,
     }

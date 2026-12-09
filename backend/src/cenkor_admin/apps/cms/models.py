@@ -278,6 +278,8 @@ class Category(Base):
     template: Mapped[str | None] = mapped_column(String(120), nullable=True)
 
     name: Mapped[str] = mapped_column(String(80), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    seo: Mapped[dict[str, Any] | None] = mapped_column(json_column(), nullable=True, default=dict)
 
     icon: Mapped[str | None] = mapped_column(String(20), nullable=True)
 

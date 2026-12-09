@@ -198,7 +198,7 @@ RAIL = """{% set show_rail = theme.show_rail if theme.show_rail is defined else 
     <h3 class="rail-title">热门标签</h3>
     <div class="rail-tags">
       {% for t in tags(stype, limit=18) %}
-      <a href="{{ url('search') }}?kw={{ t.name|urlencode }}">{{ t.name }}</a>
+      <a href="{{ t.url }}">{{ t.name }}</a>
       {% else %}
       <span class="rail-empty">暂无标签</span>
       {% endfor %}
@@ -318,7 +318,7 @@ DETAIL = """{% extends "layout.html" %}
         </div>
         {% if item.tags %}
         <div class="post-tags" aria-label="文章标签">
-          {% for t in item.tags %}<a href="{{ url('search') }}?kw={{ t|urlencode }}"># {{ t }}</a>{% endfor %}
+          {% for t in item.tags %}<a href="{{ tag_url(t) }}"># {{ t }}</a>{% endfor %}
         </div>
         {% endif %}
       </header>
@@ -330,7 +330,7 @@ DETAIL = """{% extends "layout.html" %}
       {% if item.tags %}
       <div class="post-tags post-tags-foot">
         <span class="tags-label">标签</span>
-        {% for t in item.tags %}<a href="{{ url('search') }}?kw={{ t|urlencode }}">{{ t }}</a>{% endfor %}
+        {% for t in item.tags %}<a href="{{ tag_url(t) }}">{{ t }}</a>{% endfor %}
       </div>
       {% endif %}
     </article>

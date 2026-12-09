@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cenkor_admin.api.deps import get_current_user
 from cenkor_admin.apps.auth import models as auth_models
 from cenkor_admin.apps.cms import analytics_models as am
+from cenkor_admin.apps.cms import models as cms_models
 from cenkor_admin.apps.cms import publish as cms_publish
 from cenkor_admin.core.db import get_db
 from cenkor_admin.core.secrets import decrypt_secret, encrypt_secret, is_masked_input, secret_hint
@@ -71,6 +72,7 @@ async def list_channels(
     db: AsyncSession = Depends(get_db),
     user: auth_models.User = Depends(get_current_user),
 ) -> dict[str, Any]:
+    await cms_publish.ensure_default_channels(db)
     channels = await cms_publish.list_channels(db)
     return {
         "items": [_channel_out(c) for c in channels],
@@ -213,6 +215,7 @@ async def list_jobs(
     # 否则运营会发现「发布记录凭空少了几条」，其实只是渠道删了。
     stmt = (
         select(am.CmsPublishJob, am.CmsPublishChannel)
+        .join(cms_models.Entry, cms_models.Entry.id == am.CmsPublishJob.entry_id)
         .outerjoin(am.CmsPublishChannel, am.CmsPublishChannel.id == am.CmsPublishJob.channel_id)
         .order_by(am.CmsPublishJob.id.desc())
         .limit(limit)

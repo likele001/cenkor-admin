@@ -463,6 +463,35 @@ class SocialExportChannel(BaseChannel):
 # ---------------------------------------------------------------------------
 
 
+_DEFAULT_CHANNELS: list[dict[str, Any]] = [
+    {"channel_key": "site", "name": "官网", "channel_type": "builtin", "enabled": True, "is_default": True, "config": {}},
+    {"channel_key": "webhook", "name": "Webhook 推送", "channel_type": "webhook", "enabled": False, "is_default": False, "config": {"events": ["entry.published"]}},
+    {"channel_key": "wechat_mp", "name": "微信公众号", "channel_type": "wechat", "enabled": False, "is_default": False, "config": {}},
+    {"channel_key": "export", "name": "导出（第三方平台）", "channel_type": "export", "enabled": True, "is_default": False, "config": {"format": "html"}},
+    {"channel_key": "douyin", "name": "抖音", "channel_type": "social", "enabled": True, "is_default": False, "config": {}},
+    {"channel_key": "xiaohongshu", "name": "小红书", "channel_type": "social", "enabled": True, "is_default": False, "config": {}},
+]
+
+
+async def ensure_default_channels(db: AsyncSession) -> None:
+    """站点还没有任何渠道记录时补齐默认渠道。
+
+    渠道按站点隔离（site_scope 自动按 site_id 过滤），新站点/历史站点
+    第一次打开分发渠道页时如果一条都没有，就种一套默认配置。
+    """
+    existing = (
+        await db.execute(select(am.CmsPublishChannel.id).limit(1))
+    ).scalar_one_or_none()
+    if existing is not None:
+        return
+    from cenkor_admin.core.site_scope import require_site_id
+
+    sid = require_site_id()
+    for spec in _DEFAULT_CHANNELS:
+        db.add(am.CmsPublishChannel(site_id=sid, **spec))
+    await db.commit()
+
+
 async def list_channels(db: AsyncSession, *, enabled_only: bool = False) -> list[Any]:
     stmt = select(am.CmsPublishChannel).order_by(am.CmsPublishChannel.id)
     if enabled_only:
@@ -707,10 +736,23 @@ async def publish_entry(
 async def job_stats(db: AsyncSession) -> dict[str, Any]:
     from sqlalchemy import func
 
-    total = await db.scalar(select(func.count()).select_from(am.CmsPublishJob)) or 0
+    from cenkor_admin.apps.cms.models import Entry
+
+    # job 表本身没有 site_id，通过所属条目 join 到站点上下文，
+    # 否则切站点后统计还是全站汇总，跟下方列表对不上。
+    total = (
+        await db.scalar(
+            select(func.count())
+            .select_from(am.CmsPublishJob)
+            .join(Entry, Entry.id == am.CmsPublishJob.entry_id)
+        )
+    ) or 0
     rows = (
         await db.execute(
-            select(am.CmsPublishJob.status, func.count()).group_by(am.CmsPublishJob.status)
+            select(am.CmsPublishJob.status, func.count())
+            .select_from(am.CmsPublishJob)
+            .join(Entry, Entry.id == am.CmsPublishJob.entry_id)
+            .group_by(am.CmsPublishJob.status)
         )
     ).all()
     return {"total": int(total), "by_status": {r[0]: int(r[1]) for r in rows}}

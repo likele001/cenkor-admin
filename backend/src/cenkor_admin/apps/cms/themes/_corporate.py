@@ -298,7 +298,7 @@ main.container { padding-top: 56px; padding-bottom: 72px; }
 
 /* chips */
 .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
-.chip { display: inline-block; padding: 3px 11px; border-radius: 999px; background: #eef4fb; color: var(--brand); font-size: 12.5px; }
+.chip { display: inline-block; padding: 3px 11px; border-radius: 999px; background: #eef4fb; color: var(--brand); font-size: 12.5px; text-decoration: none; }
 .card-flag, .chip-flag-top, .chip-flag-rec { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; color: #fff; margin-right: 6px; margin-bottom: 8px; }
 .card-flag-top, .chip-flag-top { background: #c0392b; }
 .card-flag-rec, .chip-flag-rec { background: #1f7a5a; }
@@ -448,7 +448,7 @@ DETAIL = """{% extends "layout.html" %}
   </header>
   {% if item.cover %}<img class="post-cover" src="{{ item.cover|asset_url }}" alt="{{ item.title }}">{% endif %}
   <div class="post-body">{{ item.body_html|safe }}</div>
-  {% if item.tags %}<div class="chips">{% for t in item.tags %}<span class="chip">{{ t }}</span>{% endfor %}</div>{% endif %}
+  {% if item.tags %}<div class="chips">{% for t in item.tags %}<a class="chip" href="{{ tag_url(t) }}">{{ t }}</a>{% endfor %}</div>{% endif %}
 </article>
 
 {% include "partials/comments.html" %}

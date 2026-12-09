@@ -258,7 +258,7 @@ DETAIL = """{% extends "layout.html" %}
   </nav>
   {% endif %}
   <div class="post-body">{{ item.body_html|safe }}</div>
-  {% if item.tags %}<div class="chips">{% for t in item.tags %}<span class="chip">{{ t }}</span>{% endfor %}</div>{% endif %}
+  {% if item.tags %}<div class="chips">{% for t in item.tags %}<a class="chip" href="{{ tag_url(t) }}">{{ t }}</a>{% endfor %}</div>{% endif %}
 </article>
 
 {% include "partials/comments.html" %}
@@ -386,7 +386,7 @@ main.container { padding-top: 36px; padding-bottom: 56px; }
 
 /* chips & badge */
 .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 20px; }
-.chip { display: inline-block; padding: 3px 10px; border-radius: 999px; background: var(--brand-soft); color: var(--brand); font-size: 12.5px; line-height: 1.6; }
+.chip { display: inline-block; padding: 3px 10px; border-radius: 999px; background: var(--brand-soft); color: var(--brand); font-size: 12.5px; line-height: 1.6; text-decoration: none; }
 .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; background: #fff7ed; color: #c2410c; font-size: 12.5px; }
 
 /* cards */

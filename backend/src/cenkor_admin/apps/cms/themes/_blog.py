@@ -217,7 +217,7 @@ main.container { padding-top: 40px; padding-bottom: 64px; }
 
 /* chips */
 .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
-.chip { display: inline-block; padding: 2px 10px; border-radius: 3px; background: #eef4f0; color: var(--brand); font-size: 12.5px; }
+.chip { display: inline-block; padding: 2px 10px; border-radius: 3px; background: #eef4f0; color: var(--brand); font-size: 12.5px; text-decoration: none; }
 .chip-plain { color: var(--muted); font-size: 12.5px; }
 .chip-top { background: #b42318; color: #fff; font-size: 11.5px; padding: 2px 6px; border-radius: 3px; }
 .chip-rec { background: #1f6f5c; color: #fff; font-size: 11.5px; padding: 2px 6px; border-radius: 3px; }
@@ -329,7 +329,7 @@ DETAIL = """{% extends "layout.html" %}
   </nav>
   {% endif %}
   <div class="post-body">{{ item.body_html|safe }}</div>
-  {% if item.tags %}<div class="chips">{% for t in item.tags %}<span class="chip">{{ t }}</span>{% endfor %}</div>{% endif %}
+  {% if item.tags %}<div class="chips">{% for t in item.tags %}<a class="chip" href="{{ tag_url(t) }}">{{ t }}</a>{% endfor %}</div>{% endif %}
 </article>
 
 {% include "partials/comments.html" %}

@@ -1284,8 +1284,29 @@ async def _render_404_html(base: str, site_name: str = "Cenkor", *, site_id: int
         return _render_404_fallback(base, site_name)
 
 
-async def _site_meta(db: AsyncSession) -> tuple[str, str]:
-    """品牌名与站点简介（llms.txt / 页面标题共用）。"""
+async def _site_meta(db: AsyncSession, site_id: int | None = None) -> tuple[str, str]:
+    """品牌名与站点简介（标题 / og / llms.txt 共用）。
+
+    必须按 site_id 取站点自己的品牌配置：之前只读全局 SiteConfig，
+    所有站点标题都拼成同一个「辰科」，等于没做分站 SEO。
+    """
+    if site_id is not None:
+        site = (
+            (await db.execute(select(models.Site).where(models.Site.id == site_id)))
+            .scalars()
+            .first()
+        )
+        if site is not None:
+            cfg = {**(site.settings or {}), **(site.seo_defaults or {})}
+            name = str(cfg.get("brand.name") or site.name or "")
+            desc = str(
+                cfg.get("brand.description")
+                or cfg.get("default_description")
+                or cfg.get("description")
+                or ""
+            )
+            if name:
+                return name, desc
     rows = (await db.execute(select(models.SiteConfig))).scalars().all()
     cfg = {r.key: r.value for r in rows}
     name = str(cfg.get("brand.name") or "Cenkor")
@@ -1632,7 +1653,7 @@ async def _resolve_site(db: AsyncSession, request: Request) -> tuple[int, str, s
             (await db.execute(select(models.Site).order_by(models.Site.id.asc()))).scalars().first()
         )
     site_id = row.id if row is not None else 1
-    name, desc = await _site_meta(db)
+    name, desc = await _site_meta(db, site_id)
     return site_id, name, desc
 
 
@@ -1739,29 +1760,57 @@ def _list_model(
     items: list[dict[str, Any]],
     pagination: dict[str, Any],
     tpl: str | None = None,
+    keywords: str = "",
+    seo_title: str = "",
 ) -> dict[str, Any]:
     """列表页的 page 对象。字段与详情页保持同构，模板不用为列表页写第二套。"""
+    import json as _json
+
+    og_title = seo_title or title
+    ld = {
+        "@context": "https://schema.org",
+        "@type": "CollectionPage" if seo_title else "WebSite",
+        "name": og_title,
+        "description": description or site_desc,
+        "url": canonical,
+        "inLanguage": "zh-CN",
+        "isPartOf": {"@type": "WebSite", "name": site_name, "url": f"{base}/"},
+    }
+    ld_json = _json.dumps(ld, ensure_ascii=False).replace("</", "<\\/")
+    crumb = _json.dumps(
+        {
+            "@context": "https://schema.org",
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+                {"@type": "ListItem", "position": 1, "name": site_name, "item": f"{base}/"},
+                {"@type": "ListItem", "position": 2, "name": og_title, "item": canonical},
+            ],
+        },
+        ensure_ascii=False,
+    ).replace("</", "<\\/")
     return {
         "kind": "list",
         # 栏目级模板覆盖：render.py 里空值回退 KIND_TEMPLATE 默认
         "tpl": tpl or None,
         "title": title,
-        "full_title": f"{title} · {site_name}",
+        "full_title": f"{og_title} · {site_name}",
         "description": description or site_desc,
         "canonical": canonical,
         "base": base,
         "site_name": site_name,
         "site_desc": site_desc,
+        "keywords": keywords,
+        "json_ld": ld_json,
+        "json_ld_breadcrumb": crumb,
         "og": {
             "type": "website",
             "site_name": site_name,
-            "title": title,
+            "title": og_title,
             "description": description or site_desc,
             "url": canonical,
             "image": "",
             "video": "",
         },
-        "json_ld": "",
         "published_at": None,
         "published_text": "",
         "updated_at": None,
@@ -1958,6 +2007,8 @@ async def _serve_list_page(
     type_id = ct.id
     extra: list[Any] = []
     title, description = _LIST_META.get(kind, (kind, ""))
+    cat_keywords: list[str] = []
+    cat_seo_title: str = ""
     # 栏目级模板：这个栏目页用栏目自己配的模板渲染（无栏目/未配则回退默认）
     cat_tpl: str | None = None
 
@@ -1979,8 +2030,15 @@ async def _serve_list_page(
         type_id = cat.content_type_id or ct.id
         extra.append(models.Entry.category_id == cat.id)
         cat_tpl = cat.template or None
+        cseo = cat.seo or {}
         title = cat.name
-        description = f"{cat.name} 分类下的全部内容"
+        description = str(
+            cseo.get("description")
+            or cat.description
+            or f"{cat.name} 分类下的全部内容"
+        )
+        cat_keywords = cseo.get("keywords") or []
+        cat_seo_title = str(cseo.get("title") or cat.name)
     elif tag_slug:
         tag = (
             (
@@ -2009,11 +2067,19 @@ async def _serve_list_page(
         kw = kw.strip()
         if kw:
             like = f"%{kw}%"
+            # 标签/关键词也要能命中：详情页和标签云里的 ?kw= 链接
+            # 指向的就是这里，只搜标题的话大量标签点进来是空结果。
             extra.append(
                 or_(
                     models.Entry.title.ilike(like),
                     models.Entry.slug.ilike(like),
                     cast(models.Entry.content, Text).ilike(like),
+                    cast(models.Entry.seo, Text).ilike(like),
+                    models.Entry.id.in_(
+                        select(models.ContentTag.content_id)
+                        .join(models.Tag, models.Tag.id == models.ContentTag.tag_id)
+                        .where(models.Tag.name.ilike(like))
+                    ),
                 )
             )
             title = f"搜索：{kw}"
@@ -2021,12 +2087,15 @@ async def _serve_list_page(
 
     conds: list[Any] = [
         models.Entry.site_id == site_id,
-        models.Entry.content_type_id == type_id,
         models.Entry.status == "published",
         models.Entry.deleted_at.is_(None),
         or_(models.Entry.expire_at.is_(None), models.Entry.expire_at > datetime.now(tz=UTC)),
-        *extra,
     ]
+    # 搜索跨内容类型：/search/ 默认走 article 类型，但站里大量内容是 news，
+    # 按类型过滤会让搜索几乎恒为空。标签/栏目页仍按类型限定。
+    if not kw:
+        conds.append(models.Entry.content_type_id == type_id)
+    conds.extend(extra)
 
     total = (
         await db.execute(select(func.count()).select_from(models.Entry).where(*conds))
@@ -2097,6 +2166,8 @@ async def _serve_list_page(
         items=items,
         pagination=pg,
         tpl=cat_tpl,
+        keywords=", ".join(str(k) for k in cat_keywords if str(k).strip()),
+        seo_title=cat_seo_title,
     )
     headers = {"Cache-Control": "no-cache"}
     if kw:
@@ -2365,7 +2436,7 @@ async def _serve_public_page(
 ) -> Response:
     base = str(request.base_url).rstrip("/")
     slug = raw_slug[:-5] if raw_slug.endswith(".html") else raw_slug
-    site_name, site_desc = await _site_meta(db)
+    _sid, site_name, site_desc = await _resolve_site(db, request)
     item = await _load_page_item(db, slug, kind)
     if not item:
         return await _html_404(request, db)
@@ -2769,26 +2840,16 @@ async def llms_txt(request: Request, db: AsyncSession = Depends(get_db)):
     sitemap 给搜索引擎，llms.txt 给 ChatGPT/Perplexity 这类答案引擎。
     """
     base = str(request.base_url).rstrip("/")
-    cfg_rows = (await db.execute(select(models.SiteConfig))).scalars().all()
-    cfg = {r.key: r.value for r in cfg_rows}
-    # SiteConfig 是扁平 KV：brand.name / brand.description / seo.default_description。
-    # SiteConfig 是站点归属表（ORM 层按当前站自动过滤），所以这里天然是「本站」配置。
-    site_name = str(cfg.get("brand.name") or "Site")
-    site_desc = str(cfg.get("brand.description") or cfg.get("seo.default_description") or "")
-
     # 本站 GEO：城市分站要在 llms.txt 里写明服务地区，答案引擎才能按城市召回。
-    # Site 表不在站点过滤列表里，所以显式解析当前站再读 geo。
-    resolved_site_id, _, _ = await _resolve_site(db, request)
+    resolved_site_id, site_name, site_desc = await _resolve_site(db, request)
     site_row = await db.get(models.Site, resolved_site_id)
     site_geo = site_row.geo or {} if site_row is not None else {}
-    if site_row is not None:
-        site_name = str(site_row.name or site_name)
     geo_parts = [
         str(site_geo.get(k)).strip()
         for k in ("city", "district", "area")
         if str(site_geo.get(k) or "").strip()
     ]
-    geo_line = "，主要服务" + "·".join(geo_parts) if geo_parts else ""
+    geo_line = "（服务地区：" + "·".join(geo_parts) + "）" if geo_parts else ""
 
     sections: list[str] = []
 
