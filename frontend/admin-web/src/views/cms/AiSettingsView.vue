@@ -55,6 +55,7 @@ interface Provider {
   api_key_hint: string
   has_api_key: boolean
   extra_headers: Record<string, string>
+  paths: Record<string, string>
   timeout_seconds: number
   max_retries: number
   enabled: boolean
@@ -74,6 +75,7 @@ interface Preset {
   kind: string
   base_url: string
   models: Record<string, string>
+  paths?: Record<string, string>
   note: string
 }
 
@@ -100,7 +102,7 @@ const PROVIDER_KINDS = [
   { value: 'ollama', label: '本地 Ollama' },
 ]
 
-const tab = ref<'capabilities' | 'providers'>('capabilities')
+const tab = ref<'capabilities' | 'providers' | 'routes'>('capabilities')
 const loading = ref(true)
 const error = ref('')
 
@@ -176,11 +178,101 @@ async function saveSiteModel() {
   }
 }
 
+interface AiRoute {
+  id: number
+  capability: string
+  provider_id: number
+  provider_name: string
+  provider_slug: string
+  provider_enabled: boolean
+  model: string
+  priority: number
+  weight: number
+  enabled: boolean
+}
+
+const routes = ref<AiRoute[]>([])
+const routeSaving = ref(false)
+const routeForm = ref({
+  capability: 'vision',
+  provider_id: null as number | null,
+  model: '',
+  priority: 100,
+  weight: 1,
+})
+
+async function loadRoutes() {
+  const { data } = await api.get('/api/v1/cms/ai/routes')
+  routes.value = data.routes || []
+}
+
+function capLabel(key: string): string {
+  return capabilities.value.find((c) => c.key === key)?.label || key
+}
+
+/** 模板里不能写 as 断言，取 input 的值/勾选态走这两个函数。 */
+function numOf(e: Event): number {
+  return Number((e.target as HTMLInputElement).value)
+}
+
+function boolOf(e: Event): boolean {
+  return (e.target as HTMLInputElement).checked
+}
+
+async function addRoute() {
+  if (!routeForm.value.provider_id || !routeForm.value.model.trim()) {
+    alert('服务商与模型名必填')
+    return
+  }
+  routeSaving.value = true
+  try {
+    await api.post('/api/v1/cms/ai/routes', {
+      capability: routeForm.value.capability,
+      provider_id: routeForm.value.provider_id,
+      model: routeForm.value.model.trim(),
+      priority: Number(routeForm.value.priority),
+      weight: Number(routeForm.value.weight),
+      enabled: true,
+    })
+    routeForm.value.model = ''
+    await loadRoutes()
+  } catch (e: any) {
+    alert('添加失败：' + (e?.response?.data?.detail || e.message))
+  } finally {
+    routeSaving.value = false
+  }
+}
+
+async function patchRoute(r: AiRoute, body: Record<string, any>) {
+  try {
+    await api.patch(`/api/v1/cms/ai/routes/${r.id}`, body)
+    await loadRoutes()
+  } catch (e: any) {
+    alert('保存失败：' + (e?.response?.data?.detail || e.message))
+  }
+}
+
+async function removeRoute(r: AiRoute) {
+  if (!confirm(`删除路由「${capLabel(r.capability)} / ${r.provider_name} / ${r.model}」？`)) return
+  try {
+    await api.delete(`/api/v1/cms/ai/routes/${r.id}`)
+    await loadRoutes()
+  } catch (e: any) {
+    alert('删除失败：' + (e?.response?.data?.detail || e.message))
+  }
+}
+
 async function loadAll() {
   loading.value = true
   error.value = ''
   try {
-    await Promise.all([loadCapabilities(), loadProviders(), loadOverview(), loadSiteSettings()])
+    await Promise.all([
+      loadCapabilities(),
+      loadProviders(),
+      loadRoutes(),
+      loadOverview(),
+      loadSiteSettings(),
+    ])
   } catch (e: any) {
     error.value = e?.response?.data?.detail || e.message || t("dashboard.loadFailed")
   } finally {
@@ -298,6 +390,7 @@ const form = ref({
   enabled: true,
   remark: '',
   extra_headers_text: '',
+  paths_text: '',
   site_id: null as number | null,
 })
 
@@ -318,6 +411,7 @@ function openCreate() {
     enabled: true,
     remark: '',
     extra_headers_text: '',
+    paths_text: '',
     site_id: null as number | null,
   }
   showForm.value = true
@@ -340,6 +434,9 @@ function openEdit(p: Provider) {
     extra_headers_text: Object.entries(p.extra_headers || {})
       .map(([k, v]) => `${k}: ${v}`)
       .join('\n'),
+    paths_text: Object.entries(p.paths || {})
+      .map(([k, v]) => `${k}: ${v}`)
+      .join('\n'),
     site_id: p.site_id ?? null,
   }
   showForm.value = true
@@ -354,6 +451,9 @@ function applyPreset(slug: string) {
   form.value.kind = preset.kind
   form.value.base_url = preset.base_url
   form.value.remark = preset.note
+  form.value.paths_text = Object.entries(preset.paths || {})
+    .map(([k, v]) => `${k}: ${v}`)
+    .join('\n')
 }
 
 function parseHeaders(text: string): Record<string, string> {
@@ -391,6 +491,7 @@ async function saveProvider() {
         enabled: form.value.enabled,
         remark: form.value.remark || null,
         extra_headers: headers,
+        paths: parseHeaders(form.value.paths_text),
       }
       if (form.value.api_key.trim()) body.api_key = form.value.api_key.trim()
       if (form.value.site_id != null) body.site_id = form.value.site_id
@@ -407,6 +508,7 @@ async function saveProvider() {
         enabled: form.value.enabled,
         remark: form.value.remark || null,
         extra_headers: headers,
+        paths: parseHeaders(form.value.paths_text),
         site_id: form.value.site_id,
       })
     }
@@ -570,6 +672,14 @@ onMounted(() => {
           {{ t("aiSettings.服务商_fhwnm") }}
           <span class="ml-1 text-xs text-ink-400">{{ providers.length }}</span>
         </button>
+        <button
+          class="px-4 py-2 text-sm rounded-lg font-medium transition-colors"
+          :class="tab === 'routes' ? 'bg-white text-ink-900 shadow-sm border border-ink-200' : 'text-ink-500 hover:text-ink-900'"
+          @click="tab = 'routes'"
+        >
+          轮换路由
+          <span class="ml-1 text-xs text-ink-400">{{ routes.length }}</span>
+        </button>
       </div>
 
       <div v-if="loading" class="card text-ink-500">{{ t("apiKeys.加载中_b0k5km") }}</div>
@@ -694,7 +804,7 @@ onMounted(() => {
       </div>
 
       <!-- ================= 服务商 ================= -->
-      <div v-else class="space-y-4">
+      <div v-else-if="tab === 'providers'" class="space-y-4">
         <div class="flex items-center justify-between">
           <p class="text-sm text-ink-500">
             {{ t("aiSettings.一家服务_31mprz") }}
@@ -781,6 +891,23 @@ onMounted(() => {
               <span class="text-xs text-ink-400 font-normal">{{ t("aiSettings.text_5ygo4n") }} <code>Key: Value</code>）</span>
             </label>
             <textarea v-model="form.extra_headers_text" rows="2" class="input font-mono" placeholder="X-Api-Version: 2024-01-01"></textarea>
+          </div>
+
+          <div>
+            <label class="block text-sm font-medium mb-1">
+              路径覆盖
+              <span class="text-xs text-ink-400 font-normal">（可选，一行一个 <code>能力: 路径</code>）</span>
+            </label>
+            <textarea
+              v-model="form.paths_text"
+              rows="3"
+              class="input font-mono"
+              placeholder="chat: /aipaas/mllm/v1/telemm30b/completions"
+            ></textarea>
+            <p class="mt-1 text-xs text-ink-400">
+              可用键：chat / embedding / image / video / video_query。留空走 OpenAI 默认路径；
+              天翼星辰视觉要写 chat 那条，生图的查询用 video_query 加 {task_id} 占位。
+            </p>
           </div>
 
           <div>
@@ -876,6 +1003,96 @@ onMounted(() => {
 
         <p class="text-xs text-ink-400">
           {{ t("aiSettings.提示_kxl16j") }}
+        </p>
+      </div>
+
+      <!-- ================= 轮换路由 ================= -->
+      <div v-else class="space-y-4">
+        <div class="card">
+          <h3 class="font-semibold">轮换路由</h3>
+          <p class="mt-1 text-sm text-ink-500">
+            同一类能力挂多家服务商：priority 小的先试，同 priority 内按 weight 加权随机。
+            只有 429 / 5xx / 超时 / 连接断才换下一家；400 / 401 直接报错——换一家同样失败，
+            还会把配置错误藏起来。不在这里加任何一条时，只有「能力绑定」里的主用服务商生效。
+          </p>
+          <div class="mt-3 grid gap-2 sm:grid-cols-6">
+            <select v-model="routeForm.capability" class="input">
+              <option v-for="cap in capabilities" :key="cap.key" :value="cap.key">{{ cap.label }}</option>
+            </select>
+            <select v-model.number="routeForm.provider_id" class="input">
+              <option :value="null" disabled>选择服务商</option>
+              <option v-for="p in enabledOptions" :key="p.id" :value="p.id">{{ p.name }}</option>
+            </select>
+            <input v-model="routeForm.model" class="input font-mono" placeholder="模型名" />
+            <input v-model.number="routeForm.priority" type="number" min="0" class="input" title="priority：小的先试" />
+            <input v-model.number="routeForm.weight" type="number" min="1" class="input" title="weight：同档位内的分摊比例" />
+            <button class="btn-primary text-sm" :disabled="routeSaving" @click="addRoute">
+              {{ routeSaving ? '保存中…' : '添加' }}
+            </button>
+          </div>
+        </div>
+
+        <div class="card overflow-x-auto">
+          <p v-if="!routes.length" class="text-sm text-ink-500">
+            还没有路由。当前每类能力只用「能力绑定」里的那一家。
+          </p>
+          <table v-else class="w-full text-sm">
+            <thead>
+              <tr class="text-left text-ink-500 border-b border-ink-200">
+                <th class="px-3 py-2 font-medium">能力</th>
+                <th class="px-3 py-2 font-medium">服务商</th>
+                <th class="px-3 py-2 font-medium">模型</th>
+                <th class="px-3 py-2 font-medium">priority</th>
+                <th class="px-3 py-2 font-medium">weight</th>
+                <th class="px-3 py-2 font-medium">启用</th>
+                <th class="px-3 py-2"></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in routes" :key="r.id" class="border-b border-ink-100 last:border-0">
+                <td class="px-3 py-2 whitespace-nowrap">{{ capLabel(r.capability) }}</td>
+                <td class="px-3 py-2 whitespace-nowrap">
+                  {{ r.provider_name || r.provider_slug }}
+                  <span v-if="!r.provider_enabled" class="ml-1 text-xs text-amber-600">已停用</span>
+                </td>
+                <td class="px-3 py-2 font-mono text-xs">{{ r.model }}</td>
+                <td class="px-3 py-2">
+                  <input
+                    :value="r.priority"
+                    type="number"
+                    min="0"
+                    class="input w-24"
+                    @change="patchRoute(r, { priority: numOf($event) })"
+                  />
+                </td>
+                <td class="px-3 py-2">
+                  <input
+                    :value="r.weight"
+                    type="number"
+                    min="1"
+                    class="input w-24"
+                    @change="patchRoute(r, { weight: numOf($event) })"
+                  />
+                </td>
+                <td class="px-3 py-2">
+                  <input
+                    :checked="r.enabled"
+                    type="checkbox"
+                    class="rounded border-ink-300"
+                    @change="patchRoute(r, { enabled: boolOf($event) })"
+                  />
+                </td>
+                <td class="px-3 py-2 text-right">
+                  <button class="text-xs text-red-600 hover:underline" @click="removeRoute(r)">删除</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p class="text-xs text-ink-400">
+          提示：主用绑定（能力绑定页）也参与排序，它的 priority 默认 100。想让某家永远优先，
+          把它的 priority 调小；想平均分摊，就都设成同一个 priority（如 100）并调 weight。
         </p>
       </div>
     </main>

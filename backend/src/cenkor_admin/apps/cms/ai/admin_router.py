@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cenkor_admin.api.deps import get_current_user, require_permission
 from cenkor_admin.apps.auth import models as auth_models
 from cenkor_admin.apps.cms.ai import registry
-from cenkor_admin.apps.cms.ai.models import CmsAiCapability, CmsAiProvider
+from cenkor_admin.apps.cms.ai.models import CmsAiCapability, CmsAiProvider, CmsAiRoute
 from cenkor_admin.apps.cms.ai.registry import CAPABILITIES, PARAM_SPECS, sanitize_params
 from cenkor_admin.core.config import get_settings
 from cenkor_admin.core.db import get_db
@@ -138,6 +138,16 @@ PRESETS: list[dict[str, Any]] = [
         "models": {"chat": "qwen2.5:7b", "embedding": "bge-m3", "vision": "llava"},
         "note": "无需密钥，数据不出机器",
     },
+    {
+        "slug": "teleai",
+        "name": "天翼 AI（星辰）",
+        "kind": "openai",
+        "base_url": "https://api-maas.teleai.com.cn",
+        "models": {"vision": "TeleAI/TeleMM"},
+        "paths": {"chat": "/aipaas/mllm/v1/telemm30b/completions"},
+        "note": "视觉走 OpenAI 消息结构但路径不同，已带路径覆盖；"
+        "公网调用另需 X-APP-ID 头（填在 extra_headers）",
+    },
 ]
 
 
@@ -154,6 +164,7 @@ class ProviderIn(BaseModel):
     extra_headers: dict[str, str] | None = None
     timeout_seconds: int = Field(default=60, ge=5, le=600)
     max_retries: int = Field(default=2, ge=0, le=5)
+    paths: dict[str, str] | None = None
     enabled: bool = True
     remark: str | None = Field(default=None, max_length=255)
     # 站点范围：None=全局（所有站可用），非空=仅该站可见可用（站级隔离）
@@ -168,6 +179,7 @@ class ProviderPatch(BaseModel):
     extra_headers: dict[str, str] | None = None
     timeout_seconds: int | None = Field(default=None, ge=5, le=600)
     max_retries: int | None = Field(default=None, ge=0, le=5)
+    paths: dict[str, str] | None = None
     enabled: bool | None = None
     remark: str | None = Field(default=None, max_length=255)
     site_id: int | None = Field(default=None, description="修改站点范围；None=全局")
@@ -181,6 +193,38 @@ class CapabilityIn(BaseModel):
 
 
 # ---------------------------------------------------------------- 工具
+
+
+_PATH_KEYS = ("chat", "embedding", "image", "video", "video_query")
+
+
+def _norm_paths(raw: dict[str, str] | None) -> dict[str, str] | None:
+    """规范化路径覆盖：白名单键 + 必须以 / 开头。
+
+    白名单是必要的：拼错的键（如 vison）不会有任何效果，静默存下来只会让人
+    以为配置生效了，而请求还打在默认路径上 —— 报出来的错会指向鉴权或模型，
+    排查方向完全错。
+    """
+    if not raw:
+        return None
+    out: dict[str, str] = {}
+    for key, val in raw.items():
+        k = (key or "").strip()
+        v = (val or "").strip()
+        if not v:
+            continue
+        if k not in _PATH_KEYS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"未知的路径键 {k}，可用：{'、'.join(_PATH_KEYS)}",
+            )
+        if not v.startswith("/"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"{k} 的路径必须以 / 开头（相对 base_url）",
+            )
+        out[k] = v
+    return out or None
 
 
 def _norm_base(url: str) -> str:
@@ -212,6 +256,7 @@ async def _provider_out(db: AsyncSession, row: CmsAiProvider) -> dict[str, Any]:
         "api_key_hint": row.api_key_hint or ("****已配置" if row.api_key_enc else ""),
         "has_api_key": bool(row.api_key_enc),
         "extra_headers": row.extra_headers or {},
+        "paths": row.paths or {},
         "timeout_seconds": row.timeout_seconds,
         "max_retries": row.max_retries,
         "enabled": row.enabled,
@@ -242,6 +287,7 @@ def _make_client(row: CmsAiProvider, model: str, timeout: float | None = None) -
         timeout=timeout or float(row.timeout_seconds or 60),
         max_retries=0,  # 测试要立刻看到结果，不重试
         extra_headers=dict(row.extra_headers or {}),
+        paths=dict(row.paths or {}),
     )
 
 
@@ -349,6 +395,7 @@ async def create_provider(
         api_key_enc=encrypt_secret(payload.api_key),
         api_key_hint=secret_hint(payload.api_key),
         extra_headers=payload.extra_headers or None,
+        paths=_norm_paths(payload.paths),
         timeout_seconds=payload.timeout_seconds,
         max_retries=payload.max_retries,
         enabled=payload.enabled,
@@ -383,6 +430,8 @@ async def update_provider(
         row.base_url = _norm_base(payload.base_url)
     if payload.extra_headers is not None:
         row.extra_headers = payload.extra_headers or None
+    if payload.paths is not None:
+        row.paths = _norm_paths(payload.paths)
     if payload.timeout_seconds is not None:
         row.timeout_seconds = payload.timeout_seconds
     if payload.max_retries is not None:
@@ -531,6 +580,152 @@ async def test_provider(
     # codeql[py/stack-trace-exposure] -- 服务商连通测试是管理员专属诊断功能（需 admin 权限），
     # detail 为提供商侧错误摘要，刻意返回以便修正 AI 配置，非意外泄露。
     return {"ok": ok, "detail": detail, "latency_ms": latency_ms, "models": models}
+
+
+# ---------------------------------------------------------------- 轮换路由
+
+
+class RouteIn(BaseModel):
+    capability: str = Field(min_length=1, max_length=32)
+    provider_id: int
+    model: str = Field(min_length=1, max_length=160)
+    params: dict[str, Any] = Field(default_factory=dict)
+    priority: int = Field(default=100, ge=0, le=10000)
+    weight: int = Field(default=1, ge=1, le=100)
+    enabled: bool = True
+    site_id: int | None = None
+
+
+class RoutePatch(BaseModel):
+    model: str | None = Field(default=None, max_length=160)
+    params: dict[str, Any] | None = None
+    priority: int | None = Field(default=None, ge=0, le=10000)
+    weight: int | None = Field(default=None, ge=1, le=100)
+    enabled: bool | None = None
+
+
+def _route_out(row: CmsAiRoute, prov: CmsAiProvider | None) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "capability": row.capability,
+        "provider_id": row.provider_id,
+        "provider_name": prov.name if prov else "",
+        "provider_slug": prov.slug if prov else "",
+        "provider_enabled": bool(prov.enabled) if prov else False,
+        "model": row.model,
+        "params": row.params or {},
+        "priority": row.priority,
+        "weight": row.weight,
+        "enabled": row.enabled,
+        "site_id": row.site_id,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+@router.get("/routes", summary="轮换路由列表", dependencies=[_READ])
+async def list_routes(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    rows = (await db.execute(select(CmsAiRoute).order_by(CmsAiRoute.capability, CmsAiRoute.priority))).scalars().all()
+    provs = (await db.execute(select(CmsAiProvider))).scalars().all()
+    by_id = {p.id: p for p in provs}
+    return {
+        "routes": [_route_out(r, by_id.get(r.provider_id)) for r in rows],
+        "providers": [
+            {"id": p.id, "slug": p.slug, "name": p.name, "enabled": p.enabled}
+            for p in provs
+        ],
+    }
+
+
+@router.post("/routes", status_code=status.HTTP_201_CREATED, summary="新增轮换路由")
+async def create_route(
+    payload: RouteIn,
+    db: AsyncSession = Depends(get_db),
+    user: auth_models.User = Depends(get_current_user),
+    _: Any = _WRITE,
+) -> dict[str, Any]:
+    if payload.capability not in registry.CAPABILITY_MAP:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"未知能力 {payload.capability}",
+        )
+    prov = await db.get(CmsAiProvider, payload.provider_id)
+    if prov is None:
+        raise HTTPException(status_code=404, detail="服务商不存在")
+
+    dup = (
+        await db.execute(
+            select(CmsAiRoute.id).where(
+                CmsAiRoute.capability == payload.capability,
+                CmsAiRoute.provider_id == payload.provider_id,
+                CmsAiRoute.model == payload.model.strip(),
+                CmsAiRoute.site_id.is_(payload.site_id)
+                if payload.site_id is None
+                else CmsAiRoute.site_id == payload.site_id,
+            )
+        )
+    ).first()
+    if dup:
+        raise HTTPException(status_code=409, detail="该能力下同一服务商与模型已存在，改优先级即可")
+
+    row = CmsAiRoute(
+        capability=payload.capability,
+        provider_id=payload.provider_id,
+        model=payload.model.strip(),
+        params=registry.sanitize_params(payload.capability, payload.params or {}),
+        priority=payload.priority,
+        weight=payload.weight,
+        enabled=payload.enabled,
+        site_id=payload.site_id,
+        updated_by=user.id,
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    await registry.load(db, force=True)
+    return _route_out(row, prov)
+
+
+@router.patch("/routes/{route_id}", summary="修改轮换路由")
+async def update_route(
+    route_id: int,
+    payload: RoutePatch,
+    db: AsyncSession = Depends(get_db),
+    user: auth_models.User = Depends(get_current_user),
+    _: Any = _WRITE,
+) -> dict[str, Any]:
+    row = await db.get(CmsAiRoute, route_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="路由不存在")
+    if payload.model is not None:
+        row.model = payload.model.strip()
+    if payload.params is not None:
+        row.params = registry.sanitize_params(row.capability, payload.params)
+    if payload.priority is not None:
+        row.priority = payload.priority
+    if payload.weight is not None:
+        row.weight = payload.weight
+    if payload.enabled is not None:
+        row.enabled = payload.enabled
+    row.updated_by = user.id
+    await db.commit()
+    await db.refresh(row)
+    await registry.load(db, force=True)
+    return _route_out(row, await db.get(CmsAiProvider, row.provider_id))
+
+
+@router.delete("/routes/{route_id}", summary="删除轮换路由")
+async def delete_route(
+    route_id: int,
+    db: AsyncSession = Depends(get_db),
+    _: Any = _WRITE,
+) -> dict[str, Any]:
+    row = await db.get(CmsAiRoute, route_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="路由不存在")
+    await db.delete(row)
+    await db.commit()
+    await registry.load(db, force=True)
+    return {"ok": True, "deleted": route_id}
 
 
 # ---------------------------------------------------------------- 能力绑定

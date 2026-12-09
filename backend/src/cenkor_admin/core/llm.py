@@ -23,6 +23,7 @@ import json
 import mimetypes
 import re
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,15 @@ class LLMUnsupportedError(LLMError):
     上层看到它就知道「这是配置问题，去后台改绑定/充值」，而不是「服务抖动，
     稍后重试」。返回给运营的文案也完全不同：给一句「AI 服务调用失败：
     HTTP 404: {一大段 JSON}」等于没说话。
+    """
+
+
+class LLMTransientError(LLMError):
+    """上游暂时不可用：限流 429、5xx、超时、连接被断。
+
+    与 LLMUnsupportedError 正好相反的那一半：那个换服务商也没用（模型不存在、
+    参数非法），这个换一家可能就好了。轮换只认这一种，其余一律直接抛 ——
+    把 401 也当成可轮换，会把「密钥填错了」变成「试了三个上游都失败」。
     """
 
 
@@ -186,6 +196,7 @@ class LLMClient:
         embed_base_url: str = "",
         embed_api_key: str = "",
         extra_headers: dict[str, str] | None = None,
+        paths: dict[str, str] | None = None,
         embed_params: dict[str, Any] | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
@@ -201,6 +212,11 @@ class LLMClient:
         # 留空则回退主配置——单服务商的用户完全感知不到这个参数的存在。
         # 网关常要求额外鉴权头（如 X-Api-Version / api-key），一并带上
         self.extra_headers = {k: str(v) for k, v in (extra_headers or {}).items() if k and v}
+        # 路径覆盖：键为 chat / embedding / image / video / video_query。
+        # 不是所有厂商都守 OpenAI 的路径约定（天翼视觉在 /aipaas/... 下，
+        # 生图是异步提交而非 /images/generations），用服务商级覆盖表达，
+        # 缺省仍走内置默认，老配置零改动。
+        self.paths = {str(k): str(v) for k, v in (paths or {}).items() if k and v}
 
         # embedding 厂商私有参数（如豆包 dimensions=1024 降维）。
         # 只有非 None 的键才透传，避免 None 把厂商默认值冲掉。
@@ -337,6 +353,11 @@ class LLMClient:
             await self._native_client.aclose()
         self._native_client = None
 
+    def _path(self, kind: str, default: str) -> str:
+        """取该能力实际使用的请求路径，服务商覆盖优先。"""
+        override = (self.paths.get(kind) or "").strip()
+        return override or default
+
     def _ensure_ready(self) -> None:
         if not self.configured:
             raise LLMNotConfiguredError(
@@ -424,7 +445,7 @@ class LLMClient:
                 await asyncio.sleep(backoff)
 
         detail = self._exc_text(last_exc) if last_exc is not None else "未知错误"
-        raise LLMError(f"LLM 调用失败（已重试 {retries} 次）：{detail}")
+        raise LLMTransientError(f"LLM 调用失败（已重试 {retries} 次）：{detail}")
 
     async def _get(
         self,
@@ -477,7 +498,7 @@ class LLMClient:
                 await asyncio.sleep(backoff)
 
         detail = self._exc_text(last_exc) if last_exc is not None else "未知错误"
-        raise LLMError(f"LLM 请求失败（已重试 {retries} 次）：{detail}")
+        raise LLMTransientError(f"LLM 请求失败（已重试 {retries} 次）：{detail}")
 
     # ---------------- 补全 ----------------
 
@@ -514,7 +535,10 @@ class LLMClient:
 
         started = time.monotonic()
         data = await self._post(
-            "/chat/completions", payload, timeout=timeout, max_retries=max_retries
+            self._path("chat", "/chat/completions"),
+            payload,
+            timeout=timeout,
+            max_retries=max_retries,
         )
         latency_ms = int((time.monotonic() - started) * 1000)
 
@@ -654,7 +678,8 @@ class LLMClient:
         finish_reason = ""
         resp_model = ""
         try:
-            async with http.stream("POST", "/chat/completions", json=payload) as resp:
+            chat_path = self._path("chat", "/chat/completions")
+            async with http.stream("POST", chat_path, json=payload) as resp:
                 if resp.status_code >= 400:
                     body = (await resp.aread()).decode("utf-8", "replace")
                     raise LLMError(f"HTTP {resp.status_code}: {body[:500]}")
@@ -867,13 +892,13 @@ class LLMClient:
 
         started = time.monotonic()
         try:
-            data = await self._post("/images/generations", payload)
+            data = await self._post(self._path("image", "/images/generations"), payload)
         except LLMUnsupportedError as e:
             # 服务商不认请求尺寸（如 Kolors 只支持方图/竖图）时退回 1024x1024
             # 重试一次 —— 方图是各家都支持的公倍数，比直接失败强。
             if size and size != "1024x1024" and "image_size" in str(e):
                 payload["size"] = "1024x1024"
-                data = await self._post("/images/generations", payload)
+                data = await self._post(self._path("image", "/images/generations"), payload)
             else:
                 raise
         latency_ms = int((time.monotonic() - started) * 1000)
@@ -1026,7 +1051,9 @@ class LLMClient:
             payload.update(extra)
 
         started = time.monotonic()
-        data = await self._post("/contents/generations/tasks", payload, timeout=60.0)
+        data = await self._post(
+            self._path("video", "/contents/generations/tasks"), payload, timeout=60.0
+        )
         latency_ms = int((time.monotonic() - started) * 1000)
 
         task = _video_task_from(data)
@@ -1049,9 +1076,12 @@ class LLMClient:
         """
         if not task_id:
             raise LLMError("查询视频任务需要 task_id")
-        data = await self._get(
-            f"/contents/generations/tasks/{task_id}", timeout=30.0, max_retries=4
-        )
+        # 查询路径也按服务商覆盖：天翼是
+        # /aipaas/lm/v1/asyncResult/query?requestId=xxx 这种查询串形态，
+        # 不是 REST 的 /tasks/{id}，所以模板里用 {task_id} 占位。
+        tpl = self._path("video_query", "/contents/generations/tasks/{task_id}")
+        qpath = tpl.replace("{task_id}", task_id) if "{task_id}" in tpl else f"{tpl.rstrip('/')}/{task_id}"
+        data = await self._get(qpath, timeout=30.0, max_retries=4)
         task = _video_task_from(data)
         if not task.task_id:
             task.task_id = task_id
@@ -1752,21 +1782,17 @@ def _key_fingerprint(api_key: str) -> str:
     return hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()
 
 
-def get_llm_for(capability: str) -> LLMClient:
-    """按能力取客户端（chat / embedding / vision / image ...）。
+def _client_for(capability: str, ep: Any) -> LLMClient:
+    """按端点构造或复用客户端。
 
-    配置来源由 registry 决定：后台可视化配置优先，其次是 .env。
-    未配置时抛 LLMNotConfiguredError，让上层降级而不是 500。
+    缓存键必须带上 base_url 与 provider_id：轮换时同一能力下有多家服务商，
+    只按能力名 + 密钥指纹做键，会把 A 家的连接池与 base_url 复用到 B 家 ——
+    请求打到错误域名，而且不会报错，只会返回别家的结果或一个莫名其妙的 404。
     """
-    from cenkor_admin.apps.cms.ai.registry import get_endpoint
-
-    ep = get_endpoint(capability)
-    if ep is None:
-        raise LLMNotConfiguredError(
-            f"能力「{capability}」尚未配置：请在后台 AI 设置里绑定服务商与模型"
-        )
-
-    sig = f"{capability}:{_key_fingerprint(ep.api_key or '')}"
+    sig = (
+        f"{capability}:{getattr(ep, 'provider_id', None) or 0}:"
+        f"{ep.base_url}:{_key_fingerprint(ep.api_key or '')}"
+    )
     cached = _cap_clients.get(sig)
     if cached is not None:
         return cached
@@ -1790,11 +1816,73 @@ def get_llm_for(capability: str) -> LLMClient:
         max_retries=ep.max_retries,
         temperature=float(ep.params.get("temperature", 0.3)),
         extra_headers=ep.extra_headers,
+        paths=dict(getattr(ep, "paths", None) or {}),
         embed_params=ep.params if capability == "embedding" else None,
     )
     _cap_clients[sig] = client
     logger.debug("llm.client_built", capability=capability, model=ep.model, source=ep.source)
     return client
+
+
+def get_llm_for(capability: str) -> LLMClient:
+    """按能力取客户端（chat / embedding / vision / image ...）。
+
+    配置来源由 registry 决定：后台可视化配置优先，其次是 .env。
+    未配置时抛 LLMNotConfiguredError，让上层降级而不是 500。
+    """
+    from cenkor_admin.apps.cms.ai.registry import get_endpoint
+
+    ep = get_endpoint(capability)
+    if ep is None:
+        raise LLMNotConfiguredError(
+            f"能力「{capability}」尚未配置：请在后台 AI 设置里绑定服务商与模型"
+        )
+
+    return _client_for(capability, ep)
+
+
+async def call_with_failover(
+    capability: str,
+    call: Callable[[LLMClient], Awaitable[Any]],
+    *,
+    label: str = "",
+) -> Any:
+    """在轮换链上依次尝试，返回第一个成功的结果。
+
+    只有 LLMTransientError（429 / 5xx / 超时 / 连接断）才换下一家：
+    - LLMUnsupportedError：参数或模型不被接受，换一家大概率同样失败，
+      而且会把「配置错了」掩盖成「全都连不上」
+    - 其它 LLMError（典型是 401/403）：密钥或权限问题，换一家只会更乱
+
+    注意：这个方法只适合**幂等**调用。异步任务（视频/生图）的提交与轮询
+    不能放进来 —— 提交成功但轮询超时是最常见的形态，换一家重提等于重复计费。
+    """
+    from cenkor_admin.apps.cms.ai.registry import get_endpoints
+
+    eps = get_endpoints(capability)
+    if not eps:
+        raise LLMNotConfiguredError(
+            f"能力「{capability}」尚未配置：请在后台 AI 设置里绑定服务商与模型"
+        )
+
+    for idx, ep in enumerate(eps):
+        client = _client_for(capability, ep)
+        try:
+            return await call(client)
+        except LLMTransientError as exc:
+            if idx >= len(eps) - 1:
+                raise
+            logger.warning(
+                "llm.failover",
+                capability=capability,
+                label=label or capability,
+                provider=ep.provider_name or ep.provider_slug,
+                model=ep.model,
+                tried=idx + 1,
+                total=len(eps),
+                error=str(exc)[:200],
+            )
+    raise LLMError(f"能力「{capability}」所有上游都失败")
 
 
 def get_llm() -> LLMClient:

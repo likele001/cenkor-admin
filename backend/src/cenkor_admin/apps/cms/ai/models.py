@@ -154,6 +154,10 @@ class CmsAiProvider(Base):
 
     # 自定义请求头（部分网关要求额外鉴权头，如 X-Api-Version）
     extra_headers: Mapped[dict[str, Any] | None] = mapped_column(json_column(), nullable=True)
+    # 路径覆盖：不是所有厂商都守 OpenAI 的路径约定（天翼视觉在 /aipaas/... 下，
+    # 生图是异步提交）。键：chat / embedding / image / video / video_query，
+    # 值为相对 base_url 的路径；留空走客户端内置默认。
+    paths: Mapped[dict[str, Any] | None] = mapped_column(json_column(), nullable=True)
 
     timeout_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
     max_retries: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
@@ -182,9 +186,9 @@ class CmsAiProvider(Base):
 class CmsAiCapability(Base):
     """能力绑定：每类能力当前生效的服务商 + 模型 + 参数。
 
-    以 ``capability`` 作主键（单例语义）——每类能力只有一套生效配置，
-    结构简单、读取零歧义。将来要做多模型轮询或故障转移，
-    另加一张 fallback 表即可，不必改这张。
+    以 ``capability`` 作主键（单例语义）——每类能力只有一套主用配置，
+    结构简单、读取零歧义。轮换与故障转移由 ``cms_ai_routes`` 承载，
+    作为附加候选叠加在这张表之上，不需要改这里。
 
     params 里按能力放不同键：
       chat      temperature / max_tokens / top_p
@@ -211,6 +215,44 @@ class CmsAiCapability(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
     updated_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class CmsAiRoute(Base):
+    """轮换路由：同一能力挂多家服务商，按 priority 与 weight 分摊。
+
+    为什么不复用 cms_ai_capabilities：那张表以 capability 作主键（单例语义），
+    是「当前生效配置」，改成多行要动所有读取方。这里保持主绑定不动，路由
+    作为附加候选叠加 —— 没有路由时行为与改造前完全一致，可以先加一条试。
+
+    排序语义：priority 小的先试；同 priority 内按 weight 加权随机（真轮换）。
+    weight 不表达优先级，只影响同档位内的分摊比例。
+    """
+
+    __tablename__ = "cms_ai_routes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    capability: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    provider_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("cms_ai_providers.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    model: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    params: Mapped[dict[str, Any] | None] = mapped_column(json_column(), nullable=True)
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
+    weight: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # 站点范围：NULL=全局；非空=仅该站可见（与 provider 的 site_id 同一套语义）
+    site_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    updated_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    __table_args__ = (Index("ix_cms_ai_routes_cap_prio", "capability", "priority"),)
 
 
 class CmsAiPrompt(Base):

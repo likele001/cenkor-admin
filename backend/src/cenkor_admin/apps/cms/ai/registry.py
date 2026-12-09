@@ -192,6 +192,11 @@ class Endpoint:
     extra_headers: dict[str, str] = field(default_factory=dict)
     # db = 后台配置；env = 环境变量兜底
     source: str = "env"
+    # 路径覆盖：键 chat / embedding / image / video / video_query
+    paths: dict[str, str] = field(default_factory=dict)
+    # 轮换用：priority 小的先试，同档内按 weight 加权随机
+    priority: int = 100
+    weight: int = 1
 
     @property
     def configured(self) -> bool:
@@ -215,6 +220,7 @@ class ProviderView:
     extra_headers: dict[str, str] = field(default_factory=dict)
     # 站点范围：None=全局，非空=站内专属。运行时解析时站专属优先。
     site_id: int | None = None
+    paths: dict[str, str] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------- 缓存
@@ -229,6 +235,9 @@ class Registry:
         self.site_endpoints: dict[int, dict[str, Endpoint]] = {}
         # 站级默认模型：site_id -> model 名（SiteConfig 'ai.default_model'）
         self.site_default_models: dict[int, str] = {}
+        # 轮换链：capability -> [Endpoint]（顺序在读取时按 priority/weight 算）
+        self.routes: dict[str, list[Endpoint]] = {}
+        self.site_routes: dict[int, dict[str, list[Endpoint]]] = {}
         self.loaded_at: float = 0.0
         self.ttl: float = 30.0
         self.last_error: str = ""
@@ -262,6 +271,66 @@ class Registry:
                 if prov is not None and prov.site_id is None:
                     return replace(ep, model=model)
         return ep
+
+    def endpoints_for(self, capability: str) -> list[Endpoint]:
+        """取该能力的候选链，第一个最优先。
+
+        主绑定（cms_ai_capabilities）与轮换路由（cms_ai_routes）一起参与排序：
+        priority 小的先试，同档位内按 weight 加权随机。这样「主用 + 备用」
+        （备用 priority 调大）与「几家平均分摊」（同 priority、同 weight）
+        用同一套语义表达，不用记两种模式。
+
+        没有任何路由时退化成「只有主绑定」，与加路由之前的行为完全一致。
+        """
+        from cenkor_admin.core.site_scope import current_site_id
+
+        sid = current_site_id()
+        primary = self.endpoint(capability)
+        pool: list[Endpoint] = []
+        if sid is not None:
+            pool = list(self.site_routes.get(sid, {}).get(capability, []))
+        if not pool:
+            pool = list(self.routes.get(capability, []))
+
+        merged: list[Endpoint] = []
+        seen: set[tuple[int | None, str]] = set()
+        if primary is not None:
+            merged.append(primary)
+            seen.add((primary.provider_id, primary.model))
+        for ep in pool:
+            sig = (ep.provider_id, ep.model)
+            if sig in seen or not ep.configured:
+                continue
+            seen.add(sig)
+            merged.append(ep)
+
+        if len(merged) <= 1:
+            return merged
+        return _weighted_order(merged)
+
+
+def _weighted_order(eps: list[Endpoint]) -> list[Endpoint]:
+    """按 priority 升序分组，组内按权重加权乱序。
+
+    纯排序会让排第一的那家永远吃满流量，等于没轮换；纯随机又丢掉了
+    「主用优先」的表达能力。分组 + 组内加权随机是折中：低档位永远先试，
+    同档位内按 weight 分摊（Efraimidis-Spirakis：key = u ** (1/w)）。
+    """
+    import random
+
+    groups: dict[int, list[Endpoint]] = {}
+    for ep in eps:
+        groups.setdefault(int(ep.priority or 100), []).append(ep)
+
+    out: list[Endpoint] = []
+    for prio in sorted(groups):
+        keyed = [
+            (random.random() ** (1.0 / max(1, int(ep.weight or 1))), idx, ep)
+            for idx, ep in enumerate(groups[prio])
+        ]
+        keyed.sort(key=lambda item: (item[0], -item[1]), reverse=True)
+        out.extend(ep for _, _, ep in keyed)
+    return out
 
 
 _REGISTRY = Registry()
@@ -382,12 +451,17 @@ async def load(db: AsyncSession, *, force: bool = False) -> Registry:
         return _REGISTRY
 
     # 延迟导入，避免 models 与 registry 循环引用
-    from cenkor_admin.apps.cms.ai.models import CmsAiCapability, CmsAiProvider
+    from cenkor_admin.apps.cms.ai.models import CmsAiCapability, CmsAiProvider, CmsAiRoute
     from cenkor_admin.apps.cms.models import SiteConfig
 
     try:
         rows = (await db.execute(select(CmsAiProvider))).scalars().all()
         caps = (await db.execute(select(CmsAiCapability))).scalars().all()
+        route_rows = (
+            (await db.execute(select(CmsAiRoute).where(CmsAiRoute.enabled.is_(True))))
+            .scalars()
+            .all()
+        )
     except Exception as exc:  # 表还没建好时不要让整个服务起不来
         _REGISTRY.last_error = f"{type(exc).__name__}: {exc}"
         logger.warning("ai_registry.load_failed", error=_REGISTRY.last_error)
@@ -410,6 +484,7 @@ async def load(db: AsyncSession, *, force: bool = False) -> Registry:
             timeout=float(row.timeout_seconds or 60),
             max_retries=int(row.max_retries or 0),
             extra_headers=dict(row.extra_headers or {}),
+            paths=dict(row.paths or {}),
             site_id=row.site_id,
         )
 
@@ -439,12 +514,44 @@ async def load(db: AsyncSession, *, force: bool = False) -> Registry:
             timeout=prov.timeout,
             max_retries=prov.max_retries,
             extra_headers=prov.extra_headers,
+            paths=dict(prov.paths or {}),
             source="db",
         )
         if prov.site_id is not None:
             site_endpoints.setdefault(prov.site_id, {})[cap.capability] = ep
         else:
             endpoints[cap.capability] = ep
+
+    # 轮换路由：与主绑定并列的附加候选。没有路由时两个 dict 都是空的，
+    # 行为与改造前完全一致（老库不需要回填任何数据）。
+    routes_by_cap: dict[str, list[Endpoint]] = {}
+    site_routes_by_cap: dict[int, dict[str, list[Endpoint]]] = {}
+    for rt in route_rows:
+        prov = providers.get(rt.provider_id)
+        if prov is None or not prov.enabled or not rt.model or prov.key_error:
+            continue
+        rep = Endpoint(
+            capability=rt.capability,
+            base_url=prov.base_url,
+            model=rt.model,
+            api_key=prov.api_key,
+            kind=prov.kind,
+            provider_id=prov.id,
+            provider_slug=prov.slug,
+            provider_name=prov.name,
+            params=sanitize_params(rt.capability, rt.params),
+            timeout=prov.timeout,
+            max_retries=prov.max_retries,
+            extra_headers=prov.extra_headers,
+            paths=dict(prov.paths or {}),
+            priority=int(rt.priority or 100),
+            weight=int(rt.weight or 1),
+            source="db",
+        )
+        if rt.site_id is not None:
+            site_routes_by_cap.setdefault(rt.site_id, {}).setdefault(rt.capability, []).append(rep)
+        else:
+            routes_by_cap.setdefault(rt.capability, []).append(rep)
 
     # 站级默认模型：SiteConfig('ai.default_model')，供 endpoint() 对全局
     # DB provider 的绑定按站替换模型名。SiteConfig 是站点归属表，缓存是全站
@@ -483,6 +590,8 @@ async def load(db: AsyncSession, *, force: bool = False) -> Registry:
     _REGISTRY.endpoints = endpoints
     _REGISTRY.site_endpoints = site_endpoints
     _REGISTRY.site_default_models = site_default_models
+    _REGISTRY.routes = routes_by_cap
+    _REGISTRY.site_routes = site_routes_by_cap
     _REGISTRY.loaded_at = time.monotonic()
     _REGISTRY.last_error = ""
     logger.debug(
@@ -526,6 +635,13 @@ def get_endpoint(capability: str) -> Endpoint | None:
     if _REGISTRY.stale:
         schedule_refresh()
     return _REGISTRY.endpoint(capability)
+
+
+def get_endpoints(capability: str) -> list[Endpoint]:
+    """取该能力的轮换链（含主绑定），供失败转移逐个尝试。"""
+    if _REGISTRY.stale:
+        schedule_refresh()
+    return _REGISTRY.endpoints_for(capability)
 
 
 def available_capabilities() -> list[str]:

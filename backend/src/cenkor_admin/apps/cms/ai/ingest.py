@@ -307,11 +307,16 @@ async def _vision(
     created_by: int | None,
 ) -> str:
     from cenkor_admin.apps.cms.ai import copilot
-    from cenkor_admin.core.llm import get_llm_for
+    from cenkor_admin.core.llm import call_with_failover
 
-    llm = get_llm_for("vision")
+    # 走轮换链：OCR/看图这类调用无副作用、可安全重放，是天翼与既有视觉模型
+    # 互为备用的典型场景。生图与视频不走这里——它们提交即计费，重放会重复扣钱。
     try:
-        res = await llm.vision_chat(prompt, images, max_tokens=2000)
+        res = await call_with_failover(
+            "vision",
+            lambda c: c.vision_chat(prompt, images, max_tokens=2000),
+            label=f"ingest.{kind}",
+        )
     except Exception as exc:
         await copilot._record(
             session, kind=kind, target=target, result=None,
