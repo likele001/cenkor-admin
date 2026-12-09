@@ -94,6 +94,9 @@ PARAM_SPECS: dict[str, dict[str, ParamSpec]] = {
     "vision": {
         "max_tokens": ParamSpec("int", 1, 32000),
         "detail": ParamSpec("str", enum=("low", "high", "auto")),
+        # 推理型视觉模型（天翼星辰等）默认开思考，抽取/OCR 场景会白烧 2~5 倍
+        # token 且更容易被截断。置 false 时下发 chat_template_kwargs 关掉。
+        "thinking": ParamSpec("bool"),
     },
     "image": {
         "size": ParamSpec("str"),

@@ -132,3 +132,36 @@ def test_failover_exhausts_chain(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(LLMTransientError):
         asyncio.run(call_with_failover("vision", call))
     assert tried == ["a", "b"]
+
+
+def test_vision_thinking_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """thinking=false 要真的下发 chat_template_kwargs；没设就不带这个字段。"""
+    seen: dict = {}
+
+    async def fake_post(path, payload, **kw):
+        seen["path"] = path
+        seen["payload"] = payload
+        return {
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "model": "TeleAI/TeleMM",
+            "usage": {},
+        }
+
+    def build(thinking):
+        c = LLMClient(
+            base_url="https://api-maas.teleai.com.cn",
+            api_key="k",
+            chat_model="TeleAI/TeleMM",
+            embed_model="",
+            paths={"chat": "/aipaas/mllm/v1/telemm30b/completions"},
+            vision_params={"thinking": thinking} if thinking is not None else None,
+        )
+        monkeypatch.setattr(c, "_post", fake_post)
+        return c
+
+    asyncio.run(build(False).vision_chat("看图", ["data:image/png;base64,AA"]))
+    assert seen["path"] == "/aipaas/mllm/v1/telemm30b/completions"
+    assert seen["payload"]["chat_template_kwargs"] == {"enable_thinking": False}
+
+    asyncio.run(build(None).vision_chat("看图", ["data:image/png;base64,AA"]))
+    assert "chat_template_kwargs" not in seen["payload"]

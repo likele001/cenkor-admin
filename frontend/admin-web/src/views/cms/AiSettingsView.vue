@@ -774,7 +774,12 @@ onMounted(() => {
                     ({{ spec.min ?? '−∞' }} ~ {{ spec.max ?? '+∞' }})
                   </span>
                 </label>
-                <select v-if="spec.enum.length" v-model="capDraft.params[spec.key]" class="input">
+                <select v-if="spec.type === 'bool'" v-model="capDraft.params[spec.key]" class="input">
+                  <option value="">默认</option>
+                  <option :value="true">开启</option>
+                  <option :value="false">关闭</option>
+                </select>
+                <select v-else-if="spec.enum.length" v-model="capDraft.params[spec.key]" class="input">
                   <option value="">{{ t("aiSettings.默认_rs98") }}</option>
                   <option v-for="opt in spec.enum" :key="opt" :value="opt">{{ opt }}</option>
                 </select>

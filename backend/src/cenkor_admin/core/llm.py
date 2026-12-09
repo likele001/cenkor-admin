@@ -198,6 +198,7 @@ class LLMClient:
         extra_headers: dict[str, str] | None = None,
         paths: dict[str, str] | None = None,
         embed_params: dict[str, Any] | None = None,
+        vision_params: dict[str, Any] | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self._api_key = api_key
@@ -222,6 +223,10 @@ class LLMClient:
         # 只有非 None 的键才透传，避免 None 把厂商默认值冲掉。
         self.embed_params: dict[str, Any] = {
             k: v for k, v in (embed_params or {}).items() if v is not None
+        }
+        # 视觉侧只有少数厂商私有字段：目前是 thinking（天翼默认开思考）
+        self.vision_params: dict[str, Any] = {
+            k: v for k, v in (vision_params or {}).items() if v is not None
         }
 
         self.embed_base_url = (embed_base_url or base_url).rstrip("/")
@@ -854,7 +859,19 @@ class LLMClient:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": parts})
 
-        return await self.chat(messages, model=model, max_tokens=max_tokens, json_mode=json_mode)
+        # 天翼星辰的思考模式默认开启：不显式关掉，同一张图要多花几倍 token，
+        # 长文抽取还容易在 reasoning 上耗尽预算、正文为空。
+        extra: dict[str, Any] = {}
+        if self.vision_params.get("thinking") is False:
+            extra["chat_template_kwargs"] = {"enable_thinking": False}
+
+        return await self.chat(
+            messages,
+            model=model,
+            max_tokens=max_tokens,
+            json_mode=json_mode,
+            extra=extra or None,
+        )
 
     async def generate_image(
         self,
@@ -1818,6 +1835,7 @@ def _client_for(capability: str, ep: Any) -> LLMClient:
         extra_headers=ep.extra_headers,
         paths=dict(getattr(ep, "paths", None) or {}),
         embed_params=ep.params if capability == "embedding" else None,
+        vision_params=ep.params if capability == "vision" else None,
     )
     _cap_clients[sig] = client
     logger.debug("llm.client_built", capability=capability, model=ep.model, source=ep.source)
