@@ -36,9 +36,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cenkor_admin.apps.cms.ai import prompt_registry as prompts
 from cenkor_admin.apps.cms.ai.copilot import _draft_to_text, _record
 from cenkor_admin.apps.cms.models import Entry, Media
+from cenkor_admin.core.db import AsyncSessionLocal
 from cenkor_admin.core.llm import LLMError, get_llm, get_llm_for
 from cenkor_admin.core.storage import s3
-from cenkor_admin.core.db import AsyncSessionLocal
 
 # 尺寸与语义的对应关系。给运营选，但只给三种 —— 头图位的比例是设计定死的，
 # 摆一排「1024x1536 / 1536x1024 / 896x1152」只会让人纠结
