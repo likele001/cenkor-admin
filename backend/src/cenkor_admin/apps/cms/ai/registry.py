@@ -82,6 +82,9 @@ PARAM_SPECS: dict[str, dict[str, ParamSpec]] = {
         "max_tokens": ParamSpec("int", 1, 32000),
         "top_p": ParamSpec("float", 0.0, 1.0),
         "frequency_penalty": ParamSpec("float", -2.0, 2.0),
+        # 天翼 Xing4.1-Preview 默认开深度思考，内容生成场景要关掉，
+        # 否则 reasoning token 白烧（实测单次思考 256 token 起步）。
+        "thinking": ParamSpec("bool"),
     },
     "embedding": {
         "dim": ParamSpec("int", 1, 8192),

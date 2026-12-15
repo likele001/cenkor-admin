@@ -290,27 +290,27 @@ async def purge_old_events(db: AsyncSession, keep_days: int = 90) -> int:
     return int(getattr(res, "rowcount", 0) or 0)
 
 
-async def track_storage_stats(db: AsyncSession) -> dict[str, Any]:
+async def track_storage_stats(db: AsyncSession, *, site_id: int | None = None) -> dict[str, Any]:
     """埋点数据自身的健康度：今天收了多少、总共多少、最老一天是哪天。"""
-    total = await db.scalar(select(func.count()).select_from(am.CmsTrackEvent)) or 0
+    base = select(func.count()).select_from(am.CmsTrackEvent)
+    if site_id is not None:
+        base = base.where(am.CmsTrackEvent.site_id == site_id)
+    total = await db.scalar(base) or 0
     today = biz_today()
-    today_n = (
-        await db.scalar(
-            select(func.count())
-            .select_from(am.CmsTrackEvent)
-            .where(am.CmsTrackEvent.stat_date == today)
-        )
-        or 0
+    today_q = select(func.count()).select_from(am.CmsTrackEvent).where(
+        am.CmsTrackEvent.stat_date == today
     )
-    oldest = await db.scalar(select(func.min(am.CmsTrackEvent.stat_date)))
-    unlinked = (
-        await db.scalar(
-            select(func.count())
-            .select_from(am.CmsTrackEvent)
-            .where(am.CmsTrackEvent.stat_date == today, am.CmsTrackEvent.entry_id.is_(None))
-        )
-        or 0
+    oldest_q = select(func.min(am.CmsTrackEvent.stat_date))
+    unlinked_q = select(func.count()).select_from(am.CmsTrackEvent).where(
+        am.CmsTrackEvent.stat_date == today, am.CmsTrackEvent.entry_id.is_(None)
     )
+    if site_id is not None:
+        today_q = today_q.where(am.CmsTrackEvent.site_id == site_id)
+        oldest_q = oldest_q.where(am.CmsTrackEvent.site_id == site_id)
+        unlinked_q = unlinked_q.where(am.CmsTrackEvent.site_id == site_id)
+    today_n = await db.scalar(today_q) or 0
+    oldest = await db.scalar(oldest_q)
+    unlinked = await db.scalar(unlinked_q) or 0
     return {
         "total": int(total),
         "today": int(today_n),

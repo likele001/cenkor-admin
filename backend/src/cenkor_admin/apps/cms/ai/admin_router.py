@@ -143,9 +143,17 @@ PRESETS: list[dict[str, Any]] = [
         "name": "天翼 AI（星辰）",
         "kind": "openai",
         "base_url": "https://api-maas.teleai.com.cn",
-        "models": {"vision": "TeleAI/TeleMM"},
-        "paths": {"chat": "/aipaas/mllm/v1/telemm30b/completions"},
-        "note": "视觉走 OpenAI 消息结构但路径不同，已带路径覆盖；"
+        "models": {
+            "chat": "Xing4.1-Preview",
+            "vision": "TeleAI/TeleMM",
+        },
+        # chat 走 OpenAI 兼容的 /v1/chat/completions（实测 200）。
+        # 注意：视觉调用也走 chat 形状的路径解析（_path 按能力名取 override），
+        # 同一服务商两条能力没法各用各的路径 —— 视觉要另建一个服务商，
+        # paths.chat 填 /aipaas/mllm/v1/telemm30b/completions。
+        "paths": {"chat": "/v1/chat/completions"},
+        "note": "chat=Xing4.1-Preview 已带路径；视觉需另建服务商并把"
+        "chat 路径改成 /aipaas/mllm/v1/telemm30b/completions；"
         "公网调用另需 X-APP-ID 头（填在 extra_headers）",
     },
 ]
@@ -517,27 +525,33 @@ async def test_provider(
         raise HTTPException(status_code=409, detail="密钥无法解密，请重新填写")
 
     started = time.monotonic()
-    try:
-        headers = {"Authorization": f"Bearer {key}", **dict(row.extra_headers or {})}
-        async with httpx.AsyncClient(
-            base_url=row.base_url, timeout=httpx.Timeout(15.0, connect=8.0), headers=headers
-        ) as http:
-            resp = await http.get("/models")
-        latency_ms = int((time.monotonic() - started) * 1000)
-        if resp.status_code == 200:
-            body = resp.json()
-            items = body.get("data") if isinstance(body, dict) else None
-            if isinstance(items, list):
-                models = [
-                    str(it.get("id")) for it in items if isinstance(it, dict) and it.get("id")
-                ][:400]
-            ok = True
-            detail = f"连接正常，可见 {len(models)} 个模型" if models else "连接正常"
-        else:
-            detail = f"/models 返回 HTTP {resp.status_code}：{resp.text[:200]}"
-    except Exception as exc:
-        latency_ms = int((time.monotonic() - started) * 1000)
-        detail = f"网络不可达：{type(exc).__name__}: {str(exc)[:180]}"
+    # 只有 OpenAI 兼容的通用服务商才保证有 /models。天翼（kind=teleai，走自定义的
+    # /aipaas/... 路径）根本没有这个端点，硬打只会拿到 403/404，界面就长期红着
+    # 「测试失败」，与密钥对不对无关。这类直接跳到对话探测。
+    if (row.kind or "openai") != "openai" or row.paths:
+        detail = "该服务商无 /models，直接做对话探测"
+    else:
+        try:
+            headers = {"Authorization": f"Bearer {key}", **dict(row.extra_headers or {})}
+            async with httpx.AsyncClient(
+                base_url=row.base_url, timeout=httpx.Timeout(15.0, connect=8.0), headers=headers
+            ) as http:
+                resp = await http.get("/models")
+            latency_ms = int((time.monotonic() - started) * 1000)
+            if resp.status_code == 200:
+                body = resp.json()
+                items = body.get("data") if isinstance(body, dict) else None
+                if isinstance(items, list):
+                    models = [
+                        str(it.get("id")) for it in items if isinstance(it, dict) and it.get("id")
+                    ][:400]
+                ok = True
+                detail = f"连接正常，可见 {len(models)} 个模型" if models else "连接正常"
+            else:
+                detail = f"/models 返回 HTTP {resp.status_code}：{resp.text[:200]}"
+        except Exception as exc:
+            latency_ms = int((time.monotonic() - started) * 1000)
+            detail = f"网络不可达：{type(exc).__name__}: {str(exc)[:180]}"
 
     # /models 不一定实现，退回最小对话探测
     if not ok:
@@ -556,6 +570,31 @@ async def test_provider(
             )
             if cap_row and cap_row.model:
                 probe_model = cap_row.model
+            # 只配了轮换路由、没有主绑定的服务商（如天翼当纯备用）也要能探测，
+            # 否则这里会因为「未绑定模型」永远判失败，界面上看着像密钥错了。
+            if not probe_model:
+                # 探测走的是 chat 接口，所以只认 chat/vision 的路由模型：
+                # 拿生图/视频模型去发对话，天翼会回 1002「模型不存在」，
+                # 反而把「密钥没问题」错判成失败。
+                route_rows = (
+                    (
+                        await db.execute(
+                            select(CmsAiRoute)
+                            .where(
+                                CmsAiRoute.provider_id == provider_id,
+                                CmsAiRoute.enabled.is_(True),
+                            )
+                            .order_by(CmsAiRoute.priority)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                picked = next(
+                    (r for r in route_rows if r.capability in ("chat", "vision") and r.model), None
+                )
+                if picked is not None:
+                    probe_model = picked.model
             if probe_model:
                 started = time.monotonic()
                 result = await client.chat(

@@ -95,7 +95,7 @@ async def main_async(args) -> int:
             return 2
         overrides[key.strip()] = (price, list_price)
 
-    plan = {k: overrides.get(k, DEFAULT_PRICES[k]) for k in args.keys}
+    plan = {k: (overrides.get(k) or DEFAULT_PRICES.get(k)) for k in args.keys}
     missing = [k for k in args.keys if k not in DEFAULT_PRICES and k not in overrides]
     if missing:
         print(f"没有默认价，请用 --price 指定：{', '.join(missing)}")

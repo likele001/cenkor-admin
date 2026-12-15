@@ -1,12 +1,12 @@
 {
-  "version": "0.8.4",
+  "version": "0.8.5",
   "channel": "stable",
-  "released_at": "2026-12-09",
+  "released_at": "2026-12-15",
   "notes_url": "https://github.com/likele001/cenkor-admin/releases",
   "docker_registry": "ghcr.io/likele001",
   "docker_image": "cenkor-admin",
   "core_pkg_url": "https://github.com/likele001/cenkor-admin/releases/latest",
   "upgrade_docs": "https://github.com/likele001/cenkor-admin/blob/main/docs/upgrade.md",
   "required_platform": ">=0.1.0",
-  "notes": "服务商预设新增「天翼 AI（星辰）」，视觉/生图/视频三项一次配好，只需填密钥；新增路径覆盖与自定义请求头，天翼非标准接口路径无需改代码；新增「轮换路由」，同一能力可挂多家服务商，按优先级主备、按权重分流，仅在限流/5xx/超时/断连时切换，密钥或参数错误直接报错；视觉参数新增思考模式开关，关闭后不再为配图描述和图文识别多烧 token；AI 设置页新增轮换路由标签页。"
+  "notes": "天翼星辰对话模型 Xing4.1-Preview 接入（支持主备轮换）；全站页面自动注入埋点脚本；采集改写结果级缓存；上游请求固定 UA + 出口节流 + 403 风控分类；数据分析看板按站点隔离；新增 scenic 产品线。"
 }

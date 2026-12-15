@@ -169,7 +169,7 @@ CATEGORY_ORDER = [
 
 # 允许接收应用提交的产品（= 有可安装宿主的产品线）。product 只负责「归属哪个产品 / 分发隔离」，
 # 与门户 cms 的营销产品目录（thinkmes/aisaas/...）解耦；新增产品线须同步此处与前端 products 下拉。
-ALLOWED_PRODUCTS = {"cenkor-admin", "cenkormes", "lightmes", "cenkor-process"}
+ALLOWED_PRODUCTS = {"cenkor-admin", "cenkormes", "lightmes", "cenkor-process", "cenkor-scenic"}
 # 应用开发方式（交付安装目标）：
 #   platform   平台内置应用（装进 cenkor-admin 自身，包内含 manifest.py + __init__.py）
 #   extension  产品扩展插件（交付到对应 MES 实例热挂载，包内含 manifest.json）

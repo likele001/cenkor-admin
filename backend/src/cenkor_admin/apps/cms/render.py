@@ -412,6 +412,24 @@ def _minimal_html(model: dict[str, Any]) -> str:
 
 # ---------------------------------------------------------------- 对外接口
 
+# 埋点脚本注入。为什么放在渲染唯一出口而不是主题模板里：站点可以换主题、
+# 也可以带自己的磁盘主题包（cms.theme=qingyun 这种根本不在内置主题里），
+# 模板一旦没写这一行，这个站就永远没有任何流量数据 —— 而且不报错、不留日志。
+# 已经在 newsroom 主题里踩过一次：只有 newsroom 带标签，其他站全 0。
+_TRACK_SNIPPET = '<script src="/api/v1/public/track.js" data-site="{sid}" defer></script>'
+
+
+def _with_tracking(html: str, site_id: int) -> str:
+    """给渲染结果补埋点脚本。主题已自带（含 track.js 字样）则不重复注入。"""
+    if not html or "track.js" in html:
+        return html
+    tag = _TRACK_SNIPPET.format(sid=int(site_id or 1))
+    idx = html.rfind("</body>")
+    if idx < 0:
+        return html + tag
+    return html[:idx] + tag + html[idx:]
+
+
 
 async def render_page(
     model: dict[str, Any],
@@ -422,8 +440,9 @@ async def render_page(
     timeout: float = RENDER_TIMEOUT,
 ) -> str:
     """渲染一页。永不让异常冒到路由层。"""
+    html: str | None = None
     try:
-        return await asyncio.wait_for(
+        html = await asyncio.wait_for(
             asyncio.to_thread(
                 _render_sync, model, site_id=site_id, base=base, theme=theme
             ),
@@ -434,17 +453,20 @@ async def render_page(
     except Exception as exc:
         logger.warning("用户主题渲染失败，回退内置主题：%s", exc, exc_info=True)
 
-    try:
-        return await asyncio.wait_for(
-            asyncio.to_thread(
-                _render_sync, model, site_id=site_id, base=base, builtin_only=True
-            ),
-            timeout=timeout,
-        )
-    except Exception as exc:
-        logger.error("内置主题渲染也失败，使用极简兜底：%s", exc, exc_info=True)
+    if html is None:
+        try:
+            html = await asyncio.wait_for(
+                asyncio.to_thread(
+                    _render_sync, model, site_id=site_id, base=base, builtin_only=True
+                ),
+                timeout=timeout,
+            )
+        except Exception as exc:
+            logger.error("内置主题渲染也失败，使用极简兜底：%s", exc, exc_info=True)
+            html = _minimal_html(model)
 
-    return _minimal_html(model)
+    return _with_tracking(html, site_id)
+
 
 
 async def render_source(source: str, context: dict[str, Any], *, name: str = "<preview>") -> tuple[str, str | None]:

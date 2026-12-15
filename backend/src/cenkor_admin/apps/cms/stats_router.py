@@ -36,11 +36,12 @@ async def stats_overview(
     db: AsyncSession = Depends(get_db),
     user: auth_models.User = Depends(get_current_user),
 ) -> dict[str, Any]:
+    site_id = current_site_id() or 1
     return {
-        "overview": await cms_stats.overview(db, days=days),
-        "trend": await cms_stats.daily_trend(db, days=days),
-        "channels": await cms_stats.channel_breakdown(db, days=days),
-        "storage": await tracking.track_storage_stats(db),
+        "overview": await cms_stats.overview(db, site_id=site_id, days=days),
+        "trend": await cms_stats.daily_trend(db, site_id=site_id, days=days),
+        "channels": await cms_stats.channel_breakdown(db, site_id=site_id, days=days),
+        "storage": await tracking.track_storage_stats(db, site_id=site_id),
     }
 
 
@@ -52,7 +53,9 @@ async def stats_entries(
     db: AsyncSession = Depends(get_db),
     user: auth_models.User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    items = await cms_stats.entry_performance(db, days=days, limit=limit, min_pv=min_pv)
+    items = await cms_stats.entry_performance(
+        db, site_id=current_site_id() or 1, days=days, limit=limit, min_pv=min_pv
+    )
     return {"items": items, "days": days, "count": len(items)}
 
 
@@ -68,10 +71,11 @@ async def stats_insights(
     - ``dead_content``：发布很久零访问 → 没分发出去，不是内容问题
     - ``topics``：哪类主题实际表现好 → 下一篇写什么
     """
+    site_id = current_site_id() or 1
     return {
-        "low_performers": await cms_stats.low_performers(db, days=days),
-        "dead_content": await cms_stats.dead_content(db, days=7),
-        "topics": await cms_stats.topic_weights(db, days=max(days, 90)),
+        "low_performers": await cms_stats.low_performers(db, site_id=site_id, days=days),
+        "dead_content": await cms_stats.dead_content(db, site_id=site_id, days=7),
+        "topics": await cms_stats.topic_weights(db, site_id=site_id, days=max(days, 90)),
     }
 
 

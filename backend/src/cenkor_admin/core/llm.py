@@ -61,6 +61,16 @@ class LLMTransientError(LLMError):
     """
 
 
+class LLMTaskTimeoutError(LLMError):
+    """异步任务（生图 / 视频）**已提交成功**，但结果没在期限内产出。
+
+    刻意不继承 LLMTransientError：这类任务的计费发生在「提交成功」那一刻，
+    轮询超时只说明生成慢或丢单，钱已经花了。如果把它当可重试错误抛出去，
+    轮换链会换一家重新提交 —— 同一条内容被计费两次。
+    上层只应告警 + 保留任务号，由人工判断要不要重来。
+    """
+
+
 @dataclass(slots=True)
 class LLMUsage:
     tokens_in: int = 0
@@ -176,6 +186,46 @@ def extract_json(text: str) -> Any:
     raise LLMError(f"无法从模型输出解析 JSON（前 200 字符：{preview}）")
 
 
+# ---------------------------------------------------------------- 出口节流
+
+# 默认 UA 别用 httpx 自带的 `python-httpx/x.y`：天翼这类带前置风控的网关会
+# 直接把「脚本指纹 + 高频」判成扫描，回 403 控制台 HTML，连正常接口一起封。
+_DEFAULT_UA = "cenkor-cms/0.8.5 (api-client; +https://cenkor.cn)"
+
+# 上游最小请求间隔（秒）。天翼正规配额只有 1 QPS，连发必然超 —— 超了不是
+# 限速回 429，而是整台机器被风控封十几分钟。用一个全局排队把瞬间并发摊平成
+# 稳定速率：排队成本几百毫秒，被封的成本是服务不可用。
+_UPSTREAM_MIN_INTERVAL: dict[str, float] = {"teleai": 1.05}
+_throttle_lock = asyncio.Lock()
+_throttle_next_at: dict[str, float] = {}
+
+
+async def _throttle_upstream(key: str, min_interval: float) -> None:
+    """按 key（服务商+域名）排队，保证两次请求间隔不少于 min_interval。"""
+    if min_interval <= 0 or not key:
+        return
+    loop = asyncio.get_running_loop()
+    async with _throttle_lock:
+        now = loop.time()
+        ready_at = max(now, _throttle_next_at.get(key, 0.0))
+        _throttle_next_at[key] = ready_at + min_interval
+    if ready_at > now:
+        await asyncio.sleep(ready_at - now)
+
+
+def _is_gateway_block(resp: Any) -> bool:
+    """403 且回 HTML —— 前置网关/WAF 的 IP 风控，不是权限错。
+
+    判据必须同时满足两个条件：真正的权限失败（无此算法、密钥错）都是 403/401
+    + JSON 业务码；只有风控拦人时才吐前端页面外壳。把两者混为一谈，轮换会把
+    「配置错了」当「换家能好」，或者把「换个出口就好」当「彻底不可用」。
+    """
+    if getattr(resp, "status_code", 0) != 403:
+        return False
+    head = (resp.text or "")[:200].lstrip().lower()
+    return head.startswith("<")
+
+
 class LLMClient:
     """OpenAI 兼容协议的轻量异步客户端。
 
@@ -199,6 +249,7 @@ class LLMClient:
         paths: dict[str, str] | None = None,
         embed_params: dict[str, Any] | None = None,
         vision_params: dict[str, Any] | None = None,
+        chat_params: dict[str, Any] | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self._api_key = api_key
@@ -227,6 +278,10 @@ class LLMClient:
         # 视觉侧只有少数厂商私有字段：目前是 thinking（天翼默认开思考）
         self.vision_params: dict[str, Any] = {
             k: v for k, v in (vision_params or {}).items() if v is not None
+        }
+        # chat 侧同理：天翼 Xing4.1-Preview 的深度思考开关
+        self.chat_params: dict[str, Any] = {
+            k: v for k, v in (chat_params or {}).items() if v is not None
         }
 
         self.embed_base_url = (embed_base_url or base_url).rstrip("/")
@@ -268,11 +323,21 @@ class LLMClient:
             base_url=base_url,
             timeout=httpx.Timeout(self.timeout, connect=15.0),
             headers={
+                # UA/Accept 放最前面，允许服务商级 extra_headers 覆盖
+                "User-Agent": _DEFAULT_UA,
+                "Accept": "application/json",
                 **headers,
                 "Content-Type": "application/json",
             },
             limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
         )
+
+    async def _queue_slot(self) -> None:
+        """发请求前排队，避免瞬时并发触发上游风控（当前只有天翼有间隔）。"""
+        prop = (self.provider or "").lower()
+        interval = _UPSTREAM_MIN_INTERVAL.get(prop, 0.0)
+        await _throttle_upstream(f"{prop}:{self.base_url}", interval)
+
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
@@ -402,6 +467,7 @@ class LLMClient:
         没有信息的空错误。
         """
         self._ensure_ready()
+        await self._queue_slot()
         http = client if client is not None else await self._get_client()
         retries = self.max_retries if max_retries is None else max(0, max_retries)
         # 注意：不能写 timeout=timeout，httpx 里 None 表示「不超时」，
@@ -425,6 +491,12 @@ class LLMClient:
                         raise LLMUnsupportedError(
                             f"HTTP {resp.status_code}: {resp.text[:500]}"
                         ) from None
+                    if _is_gateway_block(resp):
+                        # 403 + HTML = 前置网关风控（按 IP 拦），不是权限错。
+                        # 归为暂时性错误，轮换才能换下一家而不是整条链一起失败。
+                        raise LLMTransientError(
+                            f"上游网关拦截（HTTP 403 HTML，疑似 IP 风控）：{resp.text[:160]}"
+                        )
                     raise LLMError(f"HTTP {resp.status_code}: {resp.text[:500]}")
                 return resp.json()
             except _RetryableError as exc:
@@ -466,6 +538,7 @@ class LLMClient:
         所以这里的重试比 POST 更宽容（GET 无副作用，重试代价为零）。
         """
         self._ensure_ready()
+        await self._queue_slot()
         http = await self._get_client()
         retries = self.max_retries if max_retries is None else max(0, max_retries)
         req_kwargs: dict[str, Any] = (
@@ -478,6 +551,10 @@ class LLMClient:
                 if resp.status_code in (429, 500, 502, 503, 504):
                     raise _RetryableError(f"HTTP {resp.status_code}: {resp.text[:200]}")
                 if resp.status_code >= 400:
+                    if _is_gateway_block(resp):
+                        raise LLMTransientError(
+                            f"上游网关拦截（HTTP 403 HTML，疑似 IP 风控）：{resp.text[:160]}"
+                        )
                     raise LLMError(f"HTTP {resp.status_code}: {resp.text[:500]}")
                 return resp.json()
             except _RetryableError as exc:
@@ -524,6 +601,15 @@ class LLMClient:
         `timeout` / `max_retries` 透传给 `_post`，供长文生成这类慢调用覆盖
         默认 60s —— 否则模型还在写、客户端已经放弃。
         """
+        # 部分服务商（天翼 Xing4.1 等）要求 messages 里出现 "json" 字样才放行
+        # response_format=json_object，否则直接 400。补一句兜底，对其他家无害。
+        if json_mode and not any(
+            "json" in str(m.get("content") or "").lower()
+            for m in messages
+            if isinstance(m, dict)
+        ):
+            messages = [*messages, {"role": "user", "content": "请以 JSON 格式返回。"}]
+
         payload: dict[str, Any] = {
             "model": model or self.chat_model,
             "messages": messages,
@@ -537,6 +623,12 @@ class LLMClient:
             payload["response_format"] = {"type": "json_object"}
         if extra:
             payload.update(extra)
+        if self.provider == "teleai":
+            # Xing4.1-Preview 默认开深度思考，内容生成场景白烧 token；
+            # chat 能力参数 thinking=false 时显式关闭（与视觉同一开关）。
+            payload["chat_template_kwargs"] = {
+                "enable_thinking": bool(self.chat_params.get("thinking", False))
+            }
 
         started = time.monotonic()
         data = await self._post(
@@ -665,6 +757,7 @@ class LLMClient:
           供调用方落溯源；服务商流式不给 usage 时按字符长度粗估 tokens_out
         """
         self._ensure_ready()
+        await self._queue_slot()
         payload: dict[str, Any] = {
             "model": model or self.chat_model,
             "messages": messages,
@@ -675,6 +768,12 @@ class LLMClient:
             payload["max_tokens"] = max_tokens
         if extra:
             payload.update(extra)
+        if self.provider == "teleai":
+            # Xing4.1-Preview 默认开深度思考，内容生成场景白烧 token；
+            # chat 能力参数 thinking=false 时显式关闭（与视觉同一开关）。
+            payload["chat_template_kwargs"] = {
+                "enable_thinking": bool(self.chat_params.get("thinking", False))
+            }
 
         http = await self._get_client()
         started = time.monotonic()
@@ -890,7 +989,13 @@ class LLMClient:
         size / quality 是各家差异最大的地方：OpenAI 用 1024x1024 与 hd，
         国内服务常见 1024*1024 与 low/medium/high。所以这两个值不写死，
         由能力参数下发，服务商不认时会返回明确报错，界面上一眼能看出来。
+
+        天翼星辰（provider kind = teleai）是异步协议：提交拿 seq_id 再轮询，
+        与 OpenAI 的同步 /images/generations 完全不是一回事，走专用实现。
         """
+        if self.provider == "teleai":
+            return await self._teleai_generate_image(prompt, size=size, n=n)
+
         payload: dict[str, Any] = {
             "model": model or self.chat_model,
             "prompt": prompt,
@@ -949,6 +1054,153 @@ class LLMClient:
             model=str(data.get("model") or payload["model"]),
             latency_ms=latency_ms,
             raw={k: v for k, v in data.items() if k != "data"},
+        )
+
+    async def _teleai_generate_image(
+        self,
+        prompt: str,
+        *,
+        size: str | None = None,
+        n: int = 1,
+    ) -> ImageResult:
+        """天翼星辰 Xing-Image2.0：异步提交 + 轮询回查。
+
+        与 OpenAI 的同步 /images/generations 完全不是一回事，流程是：
+
+        1. `POST /aipaas/mllm/v1/aiGeneratedImage/multimodal`，`seq_id` 由调用方生成，
+           同时充当回查用的 `requestId`（两者同值，平台原样回显）
+           —— 注意是 `mllm`，不是旧版 `lm/v1/text/picture`：后者会路由到
+           已下线的通用文生图算法（2202007），对没开通该算法的应用直接 403
+           `10011013 该appid无访问权限`，与额度、密钥无关。
+        2. `GET /aipaas/lm/v1/asyncResult/query?requestId=<seq_id>` 轮询
+           - `{"code":"990003"}` 任务处理中 —— **不是错误**，继续等
+           - `code=10000` 且 `data.status=2` 成功，图在 `data.task_result.out_image`
+           - `data.status=3` / `flag=0` 才是失败
+        3. `out_image` 是**带 X-Amz 签名的相对路径**，必须拼
+           `{base}/aipaas-file/lm` 才能下载，签名 7200 秒后失效 →
+           调用方（配图链路）必须立刻下载转存，不能存链接以后再说
+
+        异常分级直接决定会不会重复计费：
+        - 提交阶段失败（没拿到 2xx）→ `LLMTransientError`，换下一家是安全的
+        - 提交成功但轮询超时 → `LLMTaskTimeoutError`，**不可重试不可换家**
+        """
+        import uuid as _uuid
+
+        seq_id = f"cenkor-{_uuid.uuid4().hex[:24]}"
+        payload: dict[str, Any] = {
+            "seq_id": seq_id,
+            "task_id": 10001,
+            # 天翼只认 7 种比例，按请求尺寸就近归一
+            "resolution_ratio": _ratio_for_size(size),
+            "prompt": prompt,
+            "batch_size": max(1, min(int(n or 1), 4)),
+            # 拉模式：不提供 callback_url，由我们主动回查
+            "return_mode": 1,
+            # quality / task 只能通过 extra_message 透传，顶层字段不认
+            "extra_message": [
+                {"key": "quality", "value": "midres"},
+                {"key": "task", "value": "t2i"},
+            ],
+        }
+        headers: dict[str, str] = {
+            "User-Agent": _DEFAULT_UA,
+            "Accept": "application/json",
+            **self.extra_headers,
+        }
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+
+        submit_path = self._path("image", "/aipaas/mllm/v1/aiGeneratedImage/multimodal")
+        query_path = self._path("image_query", "/aipaas/lm/v1/asyncResult/query")
+        started = time.monotonic()
+
+        async with httpx.AsyncClient(
+            base_url=self.base_url,
+            timeout=httpx.Timeout(max(self.timeout, 60.0), connect=15.0),
+            headers=headers,
+            follow_redirects=True,
+        ) as cli:
+            # ---- 阶段一：提交（此时还没计费，失败可以安全换家）----
+            await self._queue_slot()
+            try:
+                resp = await cli.post(submit_path, json=payload)
+            except httpx.HTTPError as exc:
+                raise LLMTransientError(f"天翼生图提交失败：{self._exc_text(exc)}") from exc
+            if resp.status_code == 429 or resp.status_code >= 500:
+                raise LLMTransientError(
+                    f"天翼生图提交失败：HTTP {resp.status_code}: {resp.text[:200]}"
+                )
+            if resp.status_code == 403 and resp.text.lstrip().startswith("<"):
+                # 天翼前置网关按 IP 限流：超过阈值后所有请求都返回控制台 HTML 壳，
+                # 与密钥、算法权限无关，等一两分钟自动恢复。此时尚未提交任务、
+                # 未计费，换家或重试都是安全的。
+                raise LLMTransientError(
+                    "天翼网关限流（返回 HTML 403，非算法拒绝），请稍后重试"
+                )
+            if resp.status_code >= 400:
+                # 401/403/404 之类：密钥或模型配置问题，换家只会把配置错误掩盖成「全都不通」
+                raise LLMUnsupportedError(
+                    f"天翼生图提交被拒：HTTP {resp.status_code}: {resp.text[:300]}"
+                )
+
+            # ---- 阶段二：轮询（已提交即已计费，下文任何失败都不许重提）----
+            deadline = time.monotonic() + max(120.0, float(self.timeout) * 2)
+            last: dict[str, Any] = {}
+            while time.monotonic() < deadline:
+                try:
+                    q = await cli.get(query_path, params={"requestId": seq_id})
+                    last = q.json()
+                except (httpx.HTTPError, ValueError) as exc:
+                    logger.warning(
+                        "llm.image.poll_retry", seq_id=seq_id, err=self._exc_text(exc)
+                    )
+                    await asyncio.sleep(3)
+                    continue
+
+                code = str(last.get("code") or "")
+                if code in ("990003", "992008"):
+                    # 处理中 / 结果尚未落库，都属于「再等等」
+                    await asyncio.sleep(3)
+                    continue
+
+                data = last.get("data") or {}
+                status = data.get("status")
+                task = data.get("task_result") or {}
+                if code == "10000" and status == 2:
+                    urls = [
+                        f"{self.base_url}/aipaas-file/lm/{str(p).lstrip('/')}"
+                        for p in (task.get("out_image") or [])
+                        if str(p).strip()
+                    ]
+                    if not urls:
+                        raise LLMTaskTimeoutError(
+                            f"天翼生图报成功但 out_image 为空（seq_id={seq_id}）"
+                        )
+                    logger.info(
+                        "llm.image.teleai_done",
+                        seq_id=seq_id,
+                        count=len(urls),
+                        latency_ms=int((time.monotonic() - started) * 1000),
+                    )
+                    return ImageResult(
+                        urls=urls,
+                        b64=[],
+                        revised_prompt=" ".join(
+                            str(t) for t in (task.get("out_text") or [])
+                        ),
+                        model=self.chat_model or "Xing-Image2.0",
+                        latency_ms=int((time.monotonic() - started) * 1000),
+                        raw={"seq_id": seq_id, "task_result": task},
+                    )
+                raise LLMError(
+                    f"天翼生图失败（seq_id={seq_id}）：code={code} status={status} "
+                    f"{last.get('message', '')}"
+                )
+
+        raise LLMTaskTimeoutError(
+            f"天翼生图轮询超时（seq_id={seq_id}，已耗时 "
+            f"{int(time.monotonic() - started)}s）——"
+            "任务可能仍在生成，切勿重提以免重复计费"
         )
 
     async def rerank(
@@ -1048,6 +1300,19 @@ class LLMClient:
         **不能在这里等结果**：一次生成 60~300 秒，uvicorn 前面还有 nginx
         `proxy_read_timeout 60s`，同步等必然 504，而且会把 worker 占死。
         """
+        # 天翼 Xing-Video 是另一套协议（{"model","input","parameters"}），
+        # 参数走 JSON 而不是 prompt 尾巴，所以整段分出去实现
+        if self.provider == "teleai":
+            return await self._teleai_create_video_task(
+                prompt,
+                image=image,
+                model=model,
+                ratio=ratio,
+                duration=duration,
+                resolution=resolution,
+                watermark=watermark,
+            )
+
         text = _fmt_video_prompt(
             prompt,
             ratio=ratio,
@@ -1085,6 +1350,93 @@ class LLMClient:
         )
         return task
 
+    async def _teleai_create_video_task(
+        self,
+        prompt: str,
+        *,
+        image: str | None = None,
+        model: str | None = None,
+        ratio: str | None = "16:9",
+        duration: int | None = 5,
+        resolution: str | None = None,
+        watermark: bool | None = False,
+    ) -> VideoTask:
+        """天翼星辰 Xing-Video2.0 提交（新版协议）。
+
+        与 OpenAI/火山那套 `content:[{type:text}]` + `--ratio` 尾巴完全不同：
+
+        ```
+        POST /aipaas/mllm/v1/xingchenVideoGen/video-synthesis
+        {"model":"Xing-Video2.1",
+         "input":{"prompt":"...", "media":[{"type":"first_frame","url":"..."}]},
+         "parameters":{"resolution":"720P","ratio":"16:9","duration":5.0}}
+        ```
+
+        三个容易踩的点：
+        - `model` 必须写 **Xing-Video2.1**（2.0 是产品名，版本号是 2.1）
+        - 参数放 `parameters`，不能塞进 prompt 尾巴（那是火山的口径）
+        - 提交只回 `output.task_id`，产物要再查 `/v1/tasks/{id}` 才拿得到
+        """
+        if model and model.lower().startswith("xing-video"):
+            pb_model = model
+        else:
+            # 库里可能填的是产品名 Xing-Video2.0，统一按平台要求纠正
+            pb_model = "Xing-Video2.1"
+
+        body_input: dict[str, Any] = {"prompt": (prompt or "").strip()}
+        if image:
+            body_input["media"] = [{"type": "first_frame", "url": _to_image_url(image)}]
+
+        params: dict[str, Any] = {}
+        if resolution:
+            # 天翼只认 480P / 720P，大小写都可能传进来
+            params["resolution"] = "480P" if "480" in str(resolution) else "720P"
+        if ratio:
+            params["ratio"] = str(ratio)
+        if duration:
+            params["duration"] = float(duration)
+        if watermark is not None:
+            params["watermark"] = bool(watermark)
+
+        payload: dict[str, Any] = {"model": pb_model, "input": body_input}
+        if params:
+            payload["parameters"] = params
+
+        submit_path = self._path(
+            "video", "/aipaas/mllm/v1/xingchenVideoGen/video-synthesis"
+        )
+        started = time.monotonic()
+        try:
+            data = await self._post(submit_path, payload, timeout=60.0)
+        except LLMError as exc:
+            # 天翼前置网关限流时回的是 403 + HTML 控制台壳，不是 JSON 权限错。
+            # 提交阶段还没计费，归为暂时性错误，上层换家/重试都安全。
+            msg = str(exc)
+            if "HTTP 403" in msg and ("text/html" in msg.lower() or "<!doctype" in msg.lower()):
+                raise LLMTransientError(f"天翼网关限流（403 HTML）：{msg[:160]}") from None
+            raise
+        latency_ms = int((time.monotonic() - started) * 1000)
+
+        if str(data.get("code") or "") not in ("", "10000"):
+            # 天翼习惯用 200 + code 表达业务失败，不抛出来会变成「提交成功但没 id」
+            raise LLMError(
+                f"天翼视频提交失败 code={data.get('code')} msg={str(data.get('message'))[:200]}"
+            )
+
+        task = _video_task_from(data)
+        if not task.task_id:
+            raise LLMError(f"天翼视频提交后没有返回 task_id：{str(data)[:300]}")
+        task.model = pb_model
+        logger.info(
+            "llm.video.submitted",
+            model=pb_model,
+            task=task.task_id,
+            i2v=bool(image),
+            latency_ms=latency_ms,
+            provider="teleai",
+        )
+        return task
+
     async def query_video_task(self, task_id: str) -> VideoTask:
         """查询视频任务状态。
 
@@ -1096,13 +1448,34 @@ class LLMClient:
         # 查询路径也按服务商覆盖：天翼是
         # /aipaas/lm/v1/asyncResult/query?requestId=xxx 这种查询串形态，
         # 不是 REST 的 /tasks/{id}，所以模板里用 {task_id} 占位。
-        tpl = self._path("video_query", "/contents/generations/tasks/{task_id}")
+        default_tpl = (
+            "/v1/tasks/{task_id}"
+            if self.provider == "teleai"
+            else "/contents/generations/tasks/{task_id}"
+        )
+        tpl = self._path("video_query", default_tpl)
         qpath = tpl.replace("{task_id}", task_id) if "{task_id}" in tpl else f"{tpl.rstrip('/')}/{task_id}"
         data = await self._get(qpath, timeout=30.0, max_retries=4)
         task = _video_task_from(data)
         if not task.task_id:
             task.task_id = task_id
+        if task.video_url:
+            task.video_url = self._teleai_file_url(task.video_url)
         return task
+
+    def _teleai_file_url(self, rel: str) -> str:
+        """天翼产物给的是**相对路径 + X-Amz 签名**，必须拼代理前缀才可下载。
+
+        签名 7200 秒失效，所以调用方拿到就地下载转存，绝不能存链接。
+        """
+        rel = (rel or "").strip()
+        if not rel or rel.startswith(("http://", "https://")):
+            return rel
+        if self.provider != "teleai":
+            return rel
+        if not rel.startswith("/"):
+            rel = "/" + rel
+        return f"{self.base_url}/aipaas-file/lm{rel}"
 
     async def download_to_file(self, url: str, path: Path, *, timeout: float = 600.0) -> int:
         """把远程大文件流式落到本地，返回字节数。
@@ -1155,6 +1528,7 @@ class LLMClient:
         或换套餐才有用，重试无意义），其余 4xx 归 LLMError。
         """
         self._ensure_ready()
+        await self._queue_slot()
         http = await self._get_native_client()
         retries = self.max_retries if max_retries is None else max(0, max_retries)
         req_kwargs: dict[str, Any] = (
@@ -1656,21 +2030,39 @@ def _video_task_from(data: dict[str, Any]) -> VideoTask:
     """
     content = data.get("content") if isinstance(data.get("content"), dict) else {}
     err = data.get("error") if isinstance(data.get("error"), dict) else {}
+    # 天翼新版协议把结果包在 output 里：output.task_id / task_status / video_url
+    output = data.get("output") if isinstance(data.get("output"), dict) else {}
     video_url = (
         content.get("video_url")
         or content.get("url")
+        or output.get("video_url")
+        or output.get("url")
         or data.get("video_url")
         or data.get("url")
         or ""
     )
-    cover_url = content.get("cover_url") or content.get("poster_url") or data.get("cover_url") or ""
+    cover_url = (
+        content.get("cover_url")
+        or content.get("poster_url")
+        or output.get("cover_url")
+        or data.get("cover_url")
+        or ""
+    )
     return VideoTask(
-        task_id=str(data.get("id") or data.get("task_id") or ""),
-        status=_norm_video_status(data.get("status")),
+        task_id=str(data.get("id") or data.get("task_id") or output.get("task_id") or ""),
+        status=_norm_video_status(
+            data.get("status") or output.get("task_status") or data.get("task_status")
+        ),
         video_url=str(video_url or ""),
         cover_url=str(cover_url or ""),
-        error=str(err.get("message") or data.get("message") or data.get("error_message") or ""),
-        model=str(data.get("model") or ""),
+        error=str(
+            err.get("message")
+            or output.get("message")
+            or data.get("message")
+            or data.get("error_message")
+            or ""
+        ),
+        model=str(data.get("model") or output.get("model") or ""),
         raw=data,
     )
 
@@ -1745,6 +2137,30 @@ class ImageResult:
     @property
     def empty(self) -> bool:
         return not self.urls and not self.b64
+
+
+# 天翼星辰 Xing-Image2.0 只认这 7 种宽高比，别的值直接报参数错误
+_TELEAI_RATIOS: list[tuple[int, int]] = [
+    (1, 1), (16, 9), (9, 16), (4, 3), (3, 4), (2, 3), (3, 2),
+]
+
+
+def _ratio_for_size(size: str | None) -> list[int]:
+    """把 "1280x720" 这类尺寸归一成天翼认的比例（宽, 高）。
+
+    各家生图接口对尺寸的表达完全不同：OpenAI 收 "1024x1024"，天翼收
+    `[16, 9]`。这里按最接近的比例取整，缺省给横版 16:9 —— 配图场景
+    （文章头图、og_image）都是横图，竖图只在 explicitly 要求时出现。
+    """
+    m = re.match(r"^\s*(\d+)\s*[xX*×]\s*(\d+)\s*$", size or "")
+    if not m:
+        return [16, 9]
+    w, h = int(m.group(1)), int(m.group(2))
+    if not w or not h:
+        return [16, 9]
+    target = w / h
+    best = min(_TELEAI_RATIOS, key=lambda r: abs(r[0] / r[1] - target))
+    return [best[0], best[1]]
 
 
 def _to_image_url(src: str) -> str:
@@ -1836,6 +2252,7 @@ def _client_for(capability: str, ep: Any) -> LLMClient:
         paths=dict(getattr(ep, "paths", None) or {}),
         embed_params=ep.params if capability == "embedding" else None,
         vision_params=ep.params if capability == "vision" else None,
+        chat_params=ep.params if capability == "chat" else None,
     )
     _cap_clients[sig] = client
     logger.debug("llm.client_built", capability=capability, model=ep.model, source=ep.source)

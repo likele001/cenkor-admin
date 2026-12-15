@@ -25,6 +25,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cenkor_admin.apps.cms.tracking import biz_today
+from cenkor_admin.core.site_scope import current_site_id
 
 log = structlog.get_logger()
 
@@ -181,7 +182,7 @@ def quality_score(
 
 
 async def entry_performance(
-    db: AsyncSession, *, days: int = 30, limit: int = 50, min_pv: int = 1
+    db: AsyncSession, *, site_id: int, days: int = 30, limit: int = 50, min_pv: int = 1
 ) -> list[dict[str, Any]]:
     """按表现分排序的内容列表。带可解释的理由，供看板与选题回填共用。"""
     today = biz_today()
@@ -201,6 +202,7 @@ async def entry_performance(
                   JOIN cms_entries e ON e.id = s.entry_id
                  WHERE s.stat_date BETWEEN :start AND :end
                    AND s.source = 'self'
+                   AND e.site_id = :site_id
                    AND e.deleted_at IS NULL
                  GROUP BY e.id, e.title, e.slug, e.published_at, e.ai_origin
                 HAVING SUM(s.pv) >= :min_pv
@@ -208,7 +210,7 @@ async def entry_performance(
                  LIMIT :limit
                 """
             ),
-            {"start": start, "end": today, "min_pv": min_pv, "limit": limit},
+            {"start": start, "end": today, "min_pv": min_pv, "limit": limit, "site_id": site_id},
         )
     ).all()
 
@@ -245,7 +247,7 @@ async def entry_performance(
     return out
 
 
-async def overview(db: AsyncSession, *, days: int = 30) -> dict[str, Any]:
+async def overview(db: AsyncSession, *, site_id: int, days: int = 30) -> dict[str, Any]:
     """看板顶部的总览数字。"""
     today = biz_today()
     start = today - timedelta(days=max(1, days) - 1)
@@ -263,9 +265,10 @@ async def overview(db: AsyncSession, *, days: int = 30) -> dict[str, Any]:
                   FROM cms_entry_stats_daily
                  WHERE stat_date BETWEEN :start AND :end
                    AND source = 'self'
+                   AND site_id = :site_id
                 """
             ),
-            {"start": start, "end": today},
+            {"start": start, "end": today, "site_id": site_id},
         )
     ).one()
 
@@ -283,7 +286,7 @@ async def overview(db: AsyncSession, *, days: int = 30) -> dict[str, Any]:
     }
 
 
-async def daily_trend(db: AsyncSession, *, days: int = 30) -> list[dict[str, Any]]:
+async def daily_trend(db: AsyncSession, *, site_id: int, days: int = 30) -> list[dict[str, Any]]:
     """按自然日的 PV / UV / 转化趋势，缺的日期补 0（不让折线断开）。"""
     today = biz_today()
     start = today - timedelta(days=max(1, days) - 1)
@@ -295,11 +298,12 @@ async def daily_trend(db: AsyncSession, *, days: int = 30) -> list[dict[str, Any
                   FROM cms_entry_stats_daily
                  WHERE stat_date BETWEEN :start AND :end
                    AND source = 'self'
+                   AND site_id = :site_id
                  GROUP BY stat_date
                  ORDER BY stat_date
                 """
             ),
-            {"start": start, "end": today},
+            {"start": start, "end": today, "site_id": site_id},
         )
     ).all()
     got = {r[0]: (int(r[1] or 0), int(r[2] or 0), int(r[3] or 0)) for r in rows}
@@ -311,7 +315,7 @@ async def daily_trend(db: AsyncSession, *, days: int = 30) -> list[dict[str, Any
     return out
 
 
-async def channel_breakdown(db: AsyncSession, *, days: int = 30) -> list[dict[str, Any]]:
+async def channel_breakdown(db: AsyncSession, *, site_id: int, days: int = 30) -> list[dict[str, Any]]:
     """按来源渠道（utm_source）拆分，看哪条渠道真的带来阅读。"""
     today = biz_today()
     start = today - timedelta(days=max(1, days) - 1)
@@ -325,26 +329,27 @@ async def channel_breakdown(db: AsyncSession, *, days: int = 30) -> list[dict[st
                        COUNT(*) FILTER (WHERE event_type = 'conversion')::int AS conv
                   FROM cms_track_events
                  WHERE stat_date BETWEEN :start AND :end
+                   AND site_id = :site_id
                  GROUP BY 1
                  ORDER BY pv DESC
                  LIMIT 20
                 """
             ),
-            {"start": start, "end": today},
+            {"start": start, "end": today, "site_id": site_id},
         )
     ).all()
     return [{"source": r[0], "pv": int(r[1] or 0), "uv": int(r[2] or 0), "conversions": int(r[3] or 0)} for r in rows]
 
 
 async def low_performers(
-    db: AsyncSession, *, days: int = 30, min_pv: int = 20, limit: int = 20
+    db: AsyncSession, *, site_id: int, days: int = 30, min_pv: int = 20, limit: int = 20
 ) -> list[dict[str, Any]]:
     """高曝光低完成度的内容 —— 需要改标题或改开头的那一批。
 
     这是「效果回填质检」的输入：有流量进来但没人读完，说明标题承诺和正文
     内容对不上，或者开头写得太空。
     """
-    perfs = await entry_performance(db, days=days, limit=200, min_pv=min_pv)
+    perfs = await entry_performance(db, site_id=site_id, days=days, limit=200, min_pv=min_pv)
     weak = [p for p in perfs if p["avg_scroll_pct"] < 40 or p["bounce_rate"] > 70]
     weak.sort(key=lambda x: x["pv"], reverse=True)
     for w in weak:
@@ -358,7 +363,7 @@ async def low_performers(
 
 
 async def dead_content(
-    db: AsyncSession, *, days: int = 7, limit: int = 20
+    db: AsyncSession, *, site_id: int, days: int = 7, limit: int = 20
 ) -> list[dict[str, Any]]:
     """发布超过 N 天但一次访问都没有的内容。
 
@@ -375,6 +380,7 @@ async def dead_content(
                   LEFT JOIN cms_entry_stats_daily s
                          ON s.entry_id = e.id AND s.source = 'self'
                  WHERE e.deleted_at IS NULL
+                   AND e.site_id = :site_id
                    AND e.status = 'published'
                    AND e.published_at IS NOT NULL
                    AND e.published_at <= :since
@@ -384,7 +390,7 @@ async def dead_content(
                  LIMIT :limit
                 """
             ),
-            {"since": since, "limit": limit},
+            {"since": since, "limit": limit, "site_id": site_id},
         )
     ).all()
     return [
@@ -400,7 +406,7 @@ async def dead_content(
     ]
 
 
-async def topic_weights(db: AsyncSession, *, days: int = 90, limit: int = 30) -> list[dict[str, Any]]:
+async def topic_weights(db: AsyncSession, *, site_id: int, days: int = 90, limit: int = 30) -> list[dict[str, Any]]:
     """主题权重 —— 给选题用的「数据说了算」部分。
 
     按内容所属分类聚合表现分，得出「哪类主题值得继续写」。只按分类聚合
@@ -424,6 +430,7 @@ async def topic_weights(db: AsyncSession, *, days: int = 90, limit: int = 30) ->
                   JOIN cms_categories c ON c.id = e.category_id
                  WHERE s.stat_date BETWEEN :start AND :end
                    AND s.source = 'self'
+                   AND e.site_id = :site_id
                    AND e.deleted_at IS NULL
                  GROUP BY c.id, c.name
                 HAVING SUM(s.pv) > 0
@@ -431,7 +438,7 @@ async def topic_weights(db: AsyncSession, *, days: int = 90, limit: int = 30) ->
                  LIMIT :limit
                 """
             ),
-            {"start": start, "end": today, "limit": limit},
+            {"start": start, "end": today, "limit": limit, "site_id": site_id},
         )
     ).all()
     out: list[dict[str, Any]] = []
@@ -489,7 +496,7 @@ def title_keywords(title: str) -> set[str]:
     return out
 
 
-async def enrich_topic_gaps(db: AsyncSession, result: dict[str, Any], *, days: int = 90) -> dict[str, Any]:
+async def enrich_topic_gaps(db: AsyncSession, result: dict[str, Any], *, days: int = 90, site_id: int | None = None) -> dict[str, Any]:
     """给选题缺口附上「历史上这类内容表现如何」。
 
     **不改 AI 提示词**，只在返回结果上加证据。原因：现在的 gaps 输出是调过的，
@@ -503,7 +510,8 @@ async def enrich_topic_gaps(db: AsyncSession, result: dict[str, Any], *, days: i
     if not isinstance(gaps, list):
         return result
 
-    perfs = await entry_performance(db, days=days, limit=120, min_pv=1)
+    sid = site_id or current_site_id() or 1
+    perfs = await entry_performance(db, site_id=sid, days=days, limit=120, min_pv=1)
     if not perfs:
         result["performance_evidence"] = {
             "available": False,
