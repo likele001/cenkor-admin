@@ -20,7 +20,7 @@ head，不再合流**。
 
 ---
 
-> 状态基线：**2026-12-01 实测（v0.6.0）**。适用于 cenkor-admin（hub）后端全部开发者。
+> 状态基线：**2026-12-18 实测（v0.8.6）**。适用于 cenkor-admin（hub）后端全部开发者。
 > 自 v0.6.x 起迁移模型变更为「公开链 + 闭源各自 head、不再合流」，详见 §0 与 §3。
 >
 > 本文是**唯一权威规范**。姊妹篇 [`migrations.md`](./migrations.md) 只有一件事——
@@ -57,7 +57,7 @@ $PY ../scripts/check-migration-graph.py --tracked-only   # 公开仓库视图：
 
 > ### ⚠️ 升级命令永远是 `heads`（复数）
 >
-> 全量视图现在有 **2 个 head**（见 §1.2）。用单数 `alembic upgrade head` 会抛
+> 全量视图现在有 **3 个 head**（见 §1.2）。用单数 `alembic upgrade head` 会抛
 > `MultipleHeads` **并且一条都不执行** —— 而 hub 的启动脚本会把这个异常吞成一行
 > 日志，表现为「容器 healthy、数据库一张表没建」。2026-10-26 门户 500 就是这么来的。
 >
@@ -72,7 +72,7 @@ $PY ../scripts/check-migration-graph.py --tracked-only   # 公开仓库视图：
 
 `backend/alembic/versions/` 按应用分 8 个子目录，`alembic.ini` 用 `version_locations` 全部挂进来。
 
-> 📌 **下表是 2026-11-03 的快照，数字一定会变。把它当"形状"看，不要当"事实"用** ——
+> 📌 **下表是 2026-12-18 的快照，数字一定会变。把它当"形状"看，不要当"事实"用** ——
 > 真实数字用一条命令拿（本文所有数字类断言都遵循这个原则）：
 >
 > ```bash
@@ -85,21 +85,21 @@ $PY ../scripts/check-migration-graph.py --tracked-only   # 公开仓库视图：
 
 | 目录 | 迁移数 | 入库(git) | 归属 |
 |---|---:|---:|---|
-| `core/` | 41 | 41 | 平台核心（cms/auth/rbac/portal/app store/i18n…） |
-| `ext/` | 12 | 12 | 平台扩展（cloud_storage / codegen / upgrade / inventory / cms_*…）；**纯公开** |
-| `closed/` | 5 | 0 | 闭源合并/巡检/工作流迁移（`workflow` / `merge_closed` / `merge_closed_cms` / `monitor` / `merge_all_heads`） |
+| `core/` | 55 | 55 | 平台核心（cms/auth/rbac/portal/app store/i18n/埋点/广告/回读…） |
+| `ext/` | 15 | 15 | 平台扩展（cloud_storage / codegen / upgrade / inventory / cms_*…）；**纯公开** |
+| `closed/` | 13 | 0 | 闭源合并/巡检/工作流/mall 迁移（`workflow` / 若干 `merge` / `monitor` / `mall_init` / `mall_p3` / `mall_p4`） |
 | `commerce/` | 10 | 10 | 交易层（定价/订单/授权/结算）；**v0.5.11 起整体开源** |
 | `erp/` | 19 | 0 | ERP 应用（闭源） |
 | `crm/` | 6 | 0 | CRM 应用（闭源） |
 | `mes/` | 9 | 0 | MES 应用（闭源） |
 | `collect/` | 5 | 0 | 内容采集（闭源） |
 
-> **全量 111 个迁移，公开 67 个。**（2026-12-01 实测）
+> **全量 132 个迁移，公开 80 个，闭源 52 个。**（2026-12-18 实测）
 
 ```
 /web 版本目录不是「一个目录一棵树」，而是 8 个目录里的全部 revision
-被跨目录的 down_revision 串成【一张图】：1 个 base，全量 1 个 head；
-公开子图另有一个 head（被闭源支线过滤掉之后的形态）。
+被跨目录的 down_revision 串成【一张图】：1 个 base，全量多 head（当前 3 个）；
+公开子图恰好 1 个 head（被闭源支线过滤掉之后的形态）。
 ```
 
 ### 1.2 head 数量，取决于你站在哪个视图
@@ -110,9 +110,10 @@ $PY ../scripts/check-migration-graph.py --tracked-only   # 公开仓库视图：
 | git 跟踪视图（公开仓库 / CI / 新克隆） | **恰好 1 个** | 闭源支线被过滤后剩下的唯一端点 |
 
 > ⚠️ 这里**故意不写死具体 revision 名**：head 会随迁移增减而变。
-> **2026-12-01 实测**：全量 1 个 head `20261201_0000_merge_all_heads`（历史遗留的
-> merge，未删），公开 `20261130_1200_cms_ai_kind_site`。以后不再新增 merge，全量会
-> 自然变成「公开 head + 各闭源 head」的多 head 形态。
+> **2026-12-18 实测**：全量 3 个 head —— `20261209_1500_merge_seo`（历史 merge）、
+> `20261218_1000_role_sites`（公开 head）、`20261218_1700_mall_p4`（mall 闭源支线）；
+> 公开视图 head `20261218_1000_role_sites`。不再新增 merge，全量保持
+> 「公开 head + 各闭源 head」的多 head 形态。
 >
 > 全量多个 head 是**正常状态**（§3 规则三），不是错误。
 > 但它意味着 `upgrade head`（单数）必然失败 —— 这就是 §0 那条警告的由来。
@@ -128,7 +129,7 @@ $PY ../scripts/check-migration-graph.py --tracked-only   # 公开仓库视图：
 ### 1.3 真实链路
 
 ```
-公开链（64 个，git 跟踪，单根单 head）
+公开链（80 个，git 跟踪，单根单 head）
   20260107_0001_initial
     → 0002_auth_rbac → 0003_media_news_audit → 0004_platform_apps
     → 20260108_0001_website_url → 20260608_0001_notif → 20260608_0002_apikey
@@ -172,9 +173,35 @@ $PY ../scripts/check-migration-graph.py --tracked-only   # 公开仓库视图：
                                                                 ▼
                                    20261127_1600_seo_push
                                                                 ▼
-                                   20261127_1700_cms_ab           ← 公开 head
+                                   20261127_1700_cms_ab
+                                                                ▼
+                                   20261128_1200_notify → 20261128_1730_site_config_scope
+                                                                ▼
+                                   20261130_1200_cms_ai_kind_site
+                                                                ▼
+                                   20261202_1200_cms_member → 20261203_1200_cms_member_post
+                                                                ▼
+                                   20261203_1300_webhook_dlvs
+                                                                ▼
+                                   20261206_1200_cms_social → 20261206_1300_cms_entry_pin
+                                                                ▼
+                                   20261209_1200_cms_ai_routes
+                                                                ▼
+                                   20261209_1400_cms_category_seo
+                                                                ▼
+                                   20261215_1100_rw_cache          （改写结果级缓存）
+                                                                ▼
+                                   20261215_1400_ch_metrics        （渠道指标）
+                                                                ▼
+                                   20261216_1000_ads               （广告位三层模型）
+                                                                ▼
+                                   20261217_1200_publish_readback  （发布回读）
+                                                                ▼
+                                   20261217_1300_site_hosts        （站点域名）
+                                                                ▼
+                                   20261218_1000_role_sites        ← 公开 head（角色绑站）
 
-闭源支线（43 个，.gitignore，只在完整部署里）
+闭源支线（52 个，.gitignore，只在完整部署里）
   锚 0035_app_publish → 20260831_0001_erp_init → …（erp 19 + crm 6 + mes 9）
                                                     → 20260904_mes_0009 ─────┐
   锚 0025_cloud      → 20260925_0027_workflow（仅此一条）───────────────────┤
@@ -182,23 +209,42 @@ $PY ../scripts/check-migration-graph.py --tracked-only   # 公开仓库视图：
                                                                              ▼
                                           20261103_1300_merge_closed          │
                                                                              │
-  合流（把闭源合流点与公开 head 合到一起）：                                  │
+  合流（历史遗留，不再新增）：                                                │
   20261104_1200_merge_closed_cms = (merge_closed, cms_ab) ◄─────────────────┤
                                                                              ▼
-                                                       ← 全量 head 之一
+  20261209_1500_merge_seo = (cms_category_seo, merge_ai)  ← 全量 head 之一
 
   锚 20261127_1700_cms_ab → 20261127_1500_monitor  ← 全量 head 之二
-                            （锚在公开 head 上的单条闭源迁移）
+                            （锚点固定；当时是公开 head，现已被公开链甩在后面）
+
+  锚 20261209_1400_cms_category_seo → 20261218_1300_mall_init
+                                      → 20261218_1600_mall_p3
+                                      → 20261218_1700_mall_p4  ← 全量 head 之三
 ```
 
 > 三个「反直觉」的地方：
 >
-> 1. **锚点固定，不顺延**：四条闭源支线分别锚在 `0035_app_publish` / `0025_cloud` /
->    `0100_app_schema` / `cms_ab` 上，位置不再随公开链增长而变化。公开链在它们之后继续长，
->    不影响任何一条支线。
+> 1. **锚点固定，不顺延**：五条闭源支线分别锚在 `0035_app_publish` / `0025_cloud` /
+>    `0100_app_schema` / `cms_ab` / `cms_category_seo`（mall）上，位置不再随公开链增长而变化。
+>    公开链在它们之后继续长，不影响任何一条支线。
 > 2. **日期不单调**：`erp_init` 是 2026-08-31 建的，却排在 2026-10-20 的
 >    `0035_app_publish` 之后——拓扑只看 `down_revision`，不看文件名日期。
 > 3. **目录与先后无关**：`ext/` 里的迁移可能排在 `erp/` 之前，也可能之后。
+
+**2026-12 新增的公开段**（都在 `core/`，单线接在 `cms_category_seo` 之后）：
+
+| revision | 用途 |
+|---|---|
+| `20261215_1100_rw_cache` | AI 改写结果级缓存表（sha256 输入摘要 → 改写稿） |
+| `20261215_1400_ch_metrics` | 渠道指标日表（全站埋点 beacon 聚合） |
+| `20261216_1000_ads` | 广告位三层模型（Slot / Creative / 排期） |
+| `20261217_1200_publish_readback` | `cms_publish_jobs` 加 `readback_status` / `readback_note` 列 |
+| `20261217_1300_site_hosts` | `cms_sites` 加 `allowed_hosts` 列 |
+| `20261218_1000_role_sites` | 角色-站点绑定（当前公开 head） |
+
+> 注意 `rw_cache` 的 revision ID 被压到 32 字符以内：`alembic_version.version_num`
+> 是 `varchar(32)`，超长会在写版本戳时抛 `StringDataRightTruncation`（事务回滚，不留痕）。
+> 新增迁移命名时务必自查长度。
 
 ---
 
@@ -250,25 +296,27 @@ file_template = %%(year)d%%(month).2d%%(day).2d_%%(hour).2d%%(minute).2d_%%(rev)
 
 ### 规则二：闭源支线的锚点固定，不随公开链顺延
 
-闭源侧不是「一条挂在公开链末端的链」，而是**四条锚点固定的独立支线**：
+闭源侧不是「一条挂在公开链末端的链」，而是**五条锚点固定的独立支线**：
 
 | 支线 | 规模 | 锚在哪个公开 revision |
 |---|---:|---|
 | erp / crm / mes | 34 | `20261020_0035_app_publish` |
 | workflow | 1 | `20260924_0025_cloud` |
 | collect | 5 | `20261027_0100_app_schema` |
-| monitor | 1 | `20261127_1700_cms_ab`（= 公开 head） |
+| monitor | 1 | `20261127_1700_cms_ab`（锚点固定，已不是公开 head） |
+| mall | 3 + 若干 closed merge | `20261209_1400_cms_category_seo` |
 
 （历史模型）四条线曾在 `20261103_1300_merge_closed`（纯拓扑、零 DDL）汇成一个 head，
-再由 `20261104_1200_merge_closed_cms` 与公开 head 合到一起。**v0.6.x 起不再合流，
-闭源支线各自保留 head，上面两个 merge 仅作为历史保留。**
+再由 `20261104_1200_merge_closed_cms` 与当时的公开 head 合到一起。**v0.6.x 起不再合流，
+闭源支线各自保留 head，既有 merge 仅作为历史保留（如 `20261209_1500_merge_seo`）。**
 
-**新增公开迁移不需要动任何锚点。** 公开链往前长，四条支线原地不动——这是 v0.5.11
+**新增公开迁移不需要动任何锚点。** 公开链往前长，五条支线原地不动——这是 v0.5.11
 之后相对旧模型最大的简化。旧规则「挂载点跟随公开 head，每加一条迁移顺延一次」已作废。
 
 > 🔴 **不要「顺延」锚点，尤其是别用自动工具。** v0.5.12 之前
 > `codegen/builder.py::rebase_closed_chain` 会把「`down_revision` 恰好等于公开 head 的
-> 闭源迁移」改挂到新迁移下面。现在 monitor 支线的锚点**就是**公开 head，一旦触发：
+> 闭源迁移」改挂到新迁移下面。monitor 的锚点**曾是**公开 head（现已固定在
+> `cms_ab`），同类风险仍在——一旦触发：
 >
 > 1. 那条被改挂的闭源支线拖到新迁移之下；
 > 2. 新迁移因此进入闭源合流点 `merge_closed` 的**祖先闭包**；
@@ -378,9 +426,9 @@ $PY -m alembic revision --autogenerate -m "add_xxx_table" --version-path alembic
 
 打开生成的文件，**手工确认 `down_revision`**：
 
-- 必须是当前**公开 head**（11-03 是 `20261027_0100_app_schema`）；
-- **不能**是全量 head（`20261103_1300_merge_closed`）——autogenerate 默认就取它，
-  那是闭源合流点，公开仓库里根本不存在；
+- 必须是当前**公开 head**（12-18 是 `20261218_1000_role_sites`）；
+- **不能**是全量 head（`20261209_1500_merge_seo` / `20261218_1700_mall_p4` 这类）——
+  它们在公开仓库里根本不存在；
 - **不能**是任何一个锚点（`0035_app_publish` / `0025_cloud`），那会在锚点处造出分支。
 
 查当前公开 head 不要翻文档（天天变）：
@@ -390,7 +438,7 @@ PYTHONPATH=backend/src python3 ../scripts/check-migration-graph.py --tracked-onl
 ```
 
 ```bash
-# 2) 让线上库执行（全量图此刻变成 2 个 head，正常）
+# 2) 让线上库执行（全量图此刻是 3 个 head，正常）
 $PY -m alembic upgrade heads
 
 #    ⚠️ 演练要指到别的库，用 env.py 单独支持的 CENKOR_DATABASE_URL：
@@ -412,8 +460,9 @@ $PY ../scripts/check-migration-graph.py
 # 5) 提交：只有一个迁移文件，不需要改任何闭源文件
 ```
 
-> 🔴 **绝对不要自动「顺延」闭源链入口。** 新拓扑下 collect 支线的锚点**就是**公开 head，
-> 一旦顺延，新迁移会进入闭源合流点 `merge_closed` 的祖先闭包，已部署库
+> 🔴 **绝对不要自动「顺延」闭源链入口。** collect 的锚点过去曾等于公开 head，
+> 现在固定在 `0100_app_schema`；一旦自动顺延，新迁移会进入闭源合流点 `merge_closed`
+> 的祖先闭包，已部署库
 > `upgrade heads` 判定它「已应用」→ **静默跳过，不建表，不报错**。
 > `builder.rebase_closed_chain()` 已在 v0.5.12 废弃，`gen-app.py` 不再调用。
 
@@ -587,17 +636,17 @@ DuplicateTable: relation "app_orders" already exists
 
 ### 7.1 一句话
 
-> **erp / crm / mes / workflow / collect 五个商业应用的代码、迁移、`schema.sql`、静态资源全部不进 git。**
+> **erp / crm / mes / workflow / collect / mall 六个商业应用的代码、迁移、`schema.sql`、静态资源全部不进 git。**
 > `commerce/` 自 v0.5.11 起**整体开源**（支付中心与交易层不单独收费）；
-> `ext/` 现在回归**纯公开**目录；闭源迁移统一放 `closed/`（workflow / merge_closed /
-> merge_closed_cms / monitor / merge_all_heads 五个历史文件已全部迁入）。
+> `ext/` 现在回归**纯公开**目录；闭源单文件迁移统一放 `closed/`
+> （workflow / 各 merge / monitor / mall 系列，共 13 个文件，全部不入 git）。
 
 因此公开仓库里的迁移图是**不完整**的——这是设计，不是 bug。
 
 ### 7.2 `.gitignore` 当前规则（照抄）
 
 ```gitignore
-# ===== 闭源应用迁移：整目录屏蔽，对应四条支线 =====
+# ===== 闭源应用迁移：整目录屏蔽，对应五条支线 =====
 backend/alembic/versions/crm/
 backend/alembic/versions/erp/
 backend/alembic/versions/mes/
@@ -642,7 +691,7 @@ frontend/mall-h5/
 | 场景 | 结果 |
 |---|---|
 | `alembic heads` | 1 个（= 最新公开 head，名字会随新增迁移变化，别写死在脚本里） |
-| `alembic upgrade heads` | 成功。实测：59 个迁移建 **101 张表**、闭源表 **0 张**、退出码 0 |
+| `alembic upgrade heads` | 成功：当前公开 80 个迁移一把建库，闭源表 **0 张**（早期实测 59 个迁移建 101 张表、退出码 0，数字会变） |
 | crm/erp/mes/workflow/collect 应用 | 目录本身不在仓库里，不存在「装了但缺表」 |
 | `inventory_items` 等 ERP 表 | 不存在。它们由应用自带 `schema.sql`（方案 D）在运行时建，开源版没这个应用 |
 | CI | 只对公开链负责，绿了不代表闭源链 OK |
@@ -696,7 +745,7 @@ $PY -m alembic+head              # ← 多 head 时会 MultipleHeads，整条不
 ```
 
 > **永远用 `upgrade heads`**：它等价于单 head 时的 `head`，但在多 head 时不会整链失败
-> （新增公开迁移后，全量图常态就是 2 个 head，见规则三）。
+> （新增公开迁移后，全量图常态就是多 head，见规则三）。
 
 ---
 
@@ -784,7 +833,7 @@ SELECT current_database(),
 
 1. **优先向前修**：新增一条修正迁移（补列 / 补索引 / 补数据），生产上比 downgrade 安全。
 2. `alembic downgrade -1` 只适用于**你自己刚加的、还没被业务写入依赖**的迁移。
-3. 真正回退发版：代码 `git checkout <tag>` + **数据库用升级前的备份**（PostgreSQL 用 `pg_dump` 快照），不要指望 `alembic downgrade` 一条条走完整条链（现在 107 个迁移，且途中会穿过四条闭源支线）。
+3. 真正回退发版：代码 `git checkout <tag>` + **数据库用升级前的备份**（PostgreSQL 用 `pg_dump` 快照），不要指望 `alembic downgrade` 一条条走完整条链（现在 132 个迁移，且途中会穿过五条闭源支线）。
 4. stamp 有风险：`alembic stamp <rev>` 只改版本号不动结构。stamp 前必须 `check_alembic_drift.py` 全绿，否则等于把真问题藏起来。
 
 ---
@@ -832,10 +881,22 @@ SELECT current_database(),
 | 完整工作区 head | `PYTHONPATH=backend/src python3 scripts/check-migration-graph.py \| grep head` |
 | 公开仓库 head | `PYTHONPATH=backend/src python3 scripts/check-migration-graph.py --tracked-only \| grep head` |
 | 闭源支线锚点（固定不变） | erp/crm/mes → `20261020_0035_app_publish`；workflow → `20260924_0025_cloud`；collect → `20261027_0100_app_schema`；monitor → `20261127_1700_cms_ab`；mall → `20261209_1400_cms_category_seo` |
-| 闭源合并迁移（历史遗留，不再新增） | `20261103_1300_merge_closed` / `20261104_1200_merge_closed_cms` / `20261201_0000_merge_all_heads`（`ext/`，**不进公开仓库**） |
+| 闭源合并迁移（历史遗留，不再新增） | `20261103_1300_merge_closed` / `20261104_1200_merge_closed_cms` / `20261201_0000_merge_all_heads` / `20261209_1500_merge_seo`（均在 `closed/`，**不进公开仓库**） |
 | 迁移总数 / 公开数 | 见 §1.1 顶部的统计命令 |
 | Python 解释器 | `/www/server/pyporject_evn/cenkor/bin/python3` |
 | 数据库 | 仅 PostgreSQL（`DATABASE_URL_SYNC`，psycopg2） |
+
+<details>
+<summary>2026-12-18 实测快照（v0.8.6，仅供对照，会变）</summary>
+
+| 项 | 值 |
+|---|---|
+| 完整工作区 | 132 个迁移（公开 80 / 闭源 52），3 个 head：`20261209_1500_merge_seo`、`20261218_1000_role_sites`、`20261218_1700_mall_p4` |
+| 公开视图 | 80 个迁移，head `20261218_1000_role_sites`，单根单 head ✓ |
+| 公开链新增段 | `rw_cache` → `ch_metrics` → `ads` → `publish_readback` → `site_hosts` → `role_sites` |
+| 生产库 | `alembic_version.version_num = 20261218_1000_role_sites`（与代码一致） |
+
+</details>
 
 <details>
 <summary>2026-11-03 实测快照（v0.5.12，仅供对照，会变）</summary>
@@ -870,7 +931,8 @@ SELECT current_database(),
 - **闭源链 / 商业链**：`.gitignore` 排除的迁移，仅完整工作区可见。
 - **锚点（旧称挂载点）**：闭源支线接在公开链上的那个父 revision。位置固定，
   不自增。当前有 `0035_app_publish`（erp/crm/mes）、`0025_cloud`（workflow）、
-  `0100_app_schema`（collect），以及锚在公开 head 上的 `cms_ab`（monitor）。
+  `0100_app_schema`（collect）、`cms_ab`（monitor，锚点固定，已不是公开 head）、
+  `cms_category_seo`（mall）。
 - **合流点**：`alembic merge` 的产物，把多条 head 收成一个。公开侧 `merge_commerce`、
   闭源侧 `merge_closed` / `merge_closed_cms`，都是纯拓扑、零 DDL。
   **v0.6.x 起不再要求新增合流点**；上述是历史遗留，保留不动。

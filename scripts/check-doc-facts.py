@@ -54,6 +54,8 @@ NOT_TABLES = {
     "cms_api",
     # MCP 工具名（不是表）
     "cms_delete_entry", "cms_restore_entry",
+    # 迁移 revision ID 的简写（不是表）
+    "cms_ab", "cms_category_seo",
 }
 
 # 文档示例里虚构的 App key / 占位符：它们的存在意义就是「教你怎么写」，
