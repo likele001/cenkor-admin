@@ -79,6 +79,8 @@ CLOSED_ANCHORS = {
     "20261101_1430_collect": "20261027_0100_app_schema",
     "20260925_0027_workflow": "20260924_0025_cloud",
     "20261127_1500_monitor": "20261127_1700_cms_ab",
+    # mall（商业闭源）：锚定公开链固定节点，不能挂 closed 合流点（开源客户没有闭源目录）
+    "20261218_1300_mall_init": "20261209_1400_cms_category_seo",
 }
 
 

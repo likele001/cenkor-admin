@@ -16,8 +16,6 @@ from cenkor_admin.apps.auth import models as auth_models
 from cenkor_admin.apps.auth.api_key_router import router as api_key_router
 from cenkor_admin.apps.auth.router import router as auth_router
 from cenkor_admin.apps.auth.schemas import UserBrief
-from cenkor_admin.apps.cms.ads_public_router import router as cms_ads_public_router
-from cenkor_admin.apps.cms.ads_router import router as cms_ads_router
 from cenkor_admin.apps.cms.ai.router import router as cms_ai_router
 from cenkor_admin.apps.cms.content_engine_router import router as content_engine_router
 from cenkor_admin.apps.cms.home_blocks_router import router as cms_home_blocks_router
@@ -62,8 +60,6 @@ api_v1_router = APIRouter()
 # 公开接口
 # ============================================================
 api_v1_router.include_router(cms_public_router, prefix="/public", tags=["public"])
-# 广告位素材（匿名取用 + 曝光/点击上报）：官网幻灯、文章横幅、侧边栏都按 slot 取
-api_v1_router.include_router(cms_ads_public_router, prefix="/public", tags=["ads"])
 # 主题静态资源（assets/*.css / *.js）。严格 CSP 禁内联脚本后，
 # 脚本只能由这里对外提供；前缀与 csp.THEME_ASSET_PREFIX 必须一致。
 api_v1_router.include_router(cms_theme_asset_router, prefix="/public", tags=["public"])
@@ -144,11 +140,6 @@ api_v1_router.include_router(
 # 首页区块装修
 api_v1_router.include_router(
     cms_home_blocks_router, prefix="/cms", tags=["cms-home-blocks"],
-    dependencies=[Depends(get_current_user), Depends(cms_permission_guard)],
-)
-# 广告位 / 素材管理：位置与素材都属站点对外呈现配置，权限与首页装修同级
-api_v1_router.include_router(
-    cms_ads_router, prefix="/cms/ads", tags=["cms-ads"],
     dependencies=[Depends(get_current_user), Depends(cms_permission_guard)],
 )
 # CMS AI 能力（对话式建模 / AI 起草 / 翻译 / SEO / 语义检索）
@@ -378,6 +369,91 @@ def _within(root: str, target: Path) -> bool:
     return common == root and str(target) != root
 
 
+# ============================================================
+# App 公开路由自动挂载：apps/<key>/public_router.py → /public/<key>（免登录）
+# ============================================================
+# 约定：App（含商店安装的闭源商业应用，如 mall 的前台商品/购物车/下单/AI 导购接口）
+# 只要带 public_router.py 并暴露 router，就自动挂到 /public/<key>，无需在底座手工 include。
+# 必须排在文件末尾的 CMS 兜底路由（/{full_path:path}）之前，否则会被通配路由吃掉。
+# 已在上方手工挂载（前缀不是 /public/<key> 或带了额外依赖）的 App 跳过，避免重复注册。
+_PUBLIC_ROUTER_MANUAL_APPS = {"builder", "cms", "comments", "forms", "member", "payment"}
+
+
+def _iter_app_dirs():
+    """遍历内置与外置 App 目录（同名以内置优先，与 apps/__init__.py 的 __path__ 顺序一致）。"""
+    from cenkor_admin import apps as apps_pkg
+
+    bases = [Path(p) for p in apps_pkg.__path__]
+    ext = Path(apps_pkg.__path__[0]).parent.parent / "apps"
+    if ext.is_dir() and ext not in bases:
+        bases.append(ext)
+    seen: set[str] = set()
+    for base in bases:
+        if not base.is_dir():
+            continue
+        for item in sorted(base.iterdir()):
+            if item.name.startswith("_") or not item.is_dir() or item.name in seen:
+                continue
+            seen.add(item.name)
+            yield item
+
+
+def register_app_public_router(app_key: str) -> bool:
+    """挂载单个 App 的 public_router 到 /public/{app_key}（幂等，可在安装后动态调用）。
+
+    动态 include 的路由默认追加在 api_v1_router.routes 末尾，会排在 CMS 兜底通配路由
+    ``/{full_path:path}`` 之后而永远匹配不到；这里把新增路由整体移到兜底路由之前。
+    """
+    if app_key in _PUBLIC_ROUTER_MANUAL_APPS:
+        return False
+    prefix = f"/public/{app_key}"
+    for r in api_v1_router.routes:
+        rp = getattr(r, "path", "")
+        if rp == prefix or rp.startswith(prefix + "/"):
+            return True
+    public_file = None
+    for item in _iter_app_dirs():
+        if item.name == app_key and (item / "public_router.py").exists():
+            public_file = item / "public_router.py"
+            break
+    if public_file is None:
+        return False
+    try:
+        importlib.invalidate_caches()
+        mod = importlib.import_module(f"cenkor_admin.apps.{app_key}.public_router")
+        router_obj = getattr(mod, "router", None)
+        if router_obj is None:
+            return False
+        before = len(api_v1_router.routes)
+        api_v1_router.include_router(router_obj, prefix=prefix, tags=[f"{app_key}-public"])
+        new_routes = api_v1_router.routes[before:]
+        if not new_routes:
+            return True
+        fallback_idx = next(
+            (i for i, r in enumerate(api_v1_router.routes[:before])
+             if "{full_path:path}" in getattr(r, "path", "")),
+            None,
+        )
+        if fallback_idx is not None:
+            del api_v1_router.routes[before:]
+            for offset, route in enumerate(new_routes):
+                api_v1_router.routes.insert(fallback_idx + offset, route)
+        log.info("app.public_route_registered", key=app_key, prefix=prefix)
+        return True
+    except Exception as exc:
+        log.warning("app.public_route_register_failed", key=app_key, error=str(exc))
+        return False
+
+
+def _mount_public_app_routers() -> None:
+    """启动时扫描所有带 public_router.py 的 App 并挂载（必须在 CMS 兜底路由注册前调用）。"""
+    for item in list(_iter_app_dirs()):
+        if item.name in _PUBLIC_ROUTER_MANUAL_APPS:
+            continue
+        if (item / "public_router.py").exists():
+            register_app_public_router(item.name)
+
+
 def register_app_router(app_key: str) -> bool:
     """动态注册单个 App 路由（商店安装后无需重启）。"""
     from cenkor_admin import apps as apps_pkg
@@ -433,6 +509,8 @@ def register_app_router(app_key: str) -> bool:
             ],
         )
         log.info("app.route_registered", key=app_key, prefix=prefix)
+        # 商店安装的应用（含闭源商业应用）同时挂载前台公开路由 /public/<key>，无需重启
+        register_app_public_router(app_key)
         return True
     except Exception as exc:
         log.warning("app.route_register_failed", key=app_key, error=str(exc))
@@ -576,6 +654,8 @@ try:
     )
 except Exception as e:
     log.warning("payment.mount_skipped", error=str(e))
+
+_mount_public_app_routers()
 
 # ============================================================
 # /me

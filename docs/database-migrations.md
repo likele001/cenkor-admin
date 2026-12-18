@@ -436,6 +436,7 @@ git check-ignore -v backend/alembic/versions/crm/2026xxxx_xxxx_crm_add_xxx.py
   | workflow | `20260925_0027_workflow` |
   | collect | `20261102_1100_collect` |
   | monitor | `20261127_1500_monitor` |
+  | mall | `20261218_1300_mall_init`（根锚点：`20261209_1400_cms_category_seo`，闭源链 `closed/`） |
 
 - **不要接在合流点 `merge_closed` 上**——它已经收拢三条支线（erp·crm·mes / workflow / collect），往上接会重新分裂出 head。
 - 跨支线挂会把两条独立线缝成一条，将来任何一方调整都牵连另一方。
@@ -617,6 +618,11 @@ backend/src/cenkor_admin/apps/crm/
 backend/src/cenkor_admin/apps/mes/
 backend/src/cenkor_admin/apps/workflow/
 backend/src/apps/                    # 外置应用目录，现仅剩 collect
+
+# ===== 商城（mall，商业闭源）：代码 / 后台插件产物 / H5 前台独立工程 =====
+backend/src/cenkor_admin/apps/mall/
+backend/src/cenkor_admin/static/apps/mall/
+frontend/mall-h5/
 ```
 
 另外 `*.db` / `*.sqlite` 也被忽略——本地开发库、扩展应用的独立库文件都不入库。
@@ -825,7 +831,7 @@ SELECT current_database(),
 |---|---|
 | 完整工作区 head | `PYTHONPATH=backend/src python3 scripts/check-migration-graph.py \| grep head` |
 | 公开仓库 head | `PYTHONPATH=backend/src python3 scripts/check-migration-graph.py --tracked-only \| grep head` |
-| 闭源支线锚点（固定不变） | erp/crm/mes → `20261020_0035_app_publish`；workflow → `20260924_0025_cloud`；collect → `20261027_0100_app_schema` |
+| 闭源支线锚点（固定不变） | erp/crm/mes → `20261020_0035_app_publish`；workflow → `20260924_0025_cloud`；collect → `20261027_0100_app_schema`；monitor → `20261127_1700_cms_ab`；mall → `20261209_1400_cms_category_seo` |
 | 闭源合并迁移（历史遗留，不再新增） | `20261103_1300_merge_closed` / `20261104_1200_merge_closed_cms` / `20261201_0000_merge_all_heads`（`ext/`，**不进公开仓库**） |
 | 迁移总数 / 公开数 | 见 §1.1 顶部的统计命令 |
 | Python 解释器 | `/www/server/pyporject_evn/cenkor/bin/python3` |

@@ -221,3 +221,8 @@ www/
 
 # IDE 分享截图等临时产物（Trae/Cursor 拖拽生成）
 trae-share-*.png
+
+# 商城（mall，商业闭源）：代码 / 后台插件产物 / H5 前台独立工程均不入开源仓库
+backend/src/cenkor_admin/apps/mall/
+backend/src/cenkor_admin/static/apps/mall/
+frontend/mall-h5/

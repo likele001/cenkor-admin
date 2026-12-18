@@ -890,20 +890,43 @@ async def precheck_package(
     try:
         with zipfile.ZipFile(io.BytesIO(content), "r") as zf:
             names = zf.namelist()
-            manifest_name = next(
-                (n for n in names
-                 if n == "manifest.json" or (n.endswith("/manifest.json") and n.count("/") == 1)),
-                None,
-            )
-            if not manifest_name:
-                raise HTTPException(400, "扩展包缺少 manifest.json")
-            try:
-                manifest = json.loads(zf.read(manifest_name).decode("utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                raise HTTPException(400, "manifest.json 解析失败") from None
-            if not isinstance(manifest, dict):
-                raise HTTPException(400, "manifest.json 结构非法")
-            scan = scan_package(names, zf.read)
+            if dev_method == "platform":
+                # 平台内置应用（platform）：manifest.py + __init__.py，与 submit_app 同一口径。
+                # 闭源商业应用（如 mall）走这条；包内闭源迁移放 alembic/versions/closed/。
+                if "manifest.py" not in names:
+                    raise HTTPException(400, "平台应用包缺少 manifest.py")
+                if "__init__.py" not in names:
+                    raise HTTPException(400, "平台应用包缺少 __init__.py")
+                try:
+                    manifest = _parse_manifest(zf.read("manifest.py").decode("utf-8"))
+                except UnicodeDecodeError:
+                    manifest = None
+                if not manifest:
+                    raise HTTPException(400, "manifest.py 解析失败")
+                for rn in (n for n in names if n.endswith("router.py")):
+                    rc = zf.read(rn).decode("utf-8", errors="ignore")
+                    if "from apps." in rc or "import apps." in rc:
+                        raise HTTPException(
+                            400,
+                            "router.py 中使用了错误的 import 路径 `apps.*`，"
+                            f"请改为 `from cenkor_admin.apps.{app_key or 'xxx'} import models` 或 `from . import models`",
+                        )
+                scan = scan_package(names, zf.read)
+            else:
+                manifest_name = next(
+                    (n for n in names
+                     if n == "manifest.json" or (n.endswith("/manifest.json") and n.count("/") == 1)),
+                    None,
+                )
+                if not manifest_name:
+                    raise HTTPException(400, "扩展包缺少 manifest.json")
+                try:
+                    manifest = json.loads(zf.read(manifest_name).decode("utf-8"))
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    raise HTTPException(400, "manifest.json 解析失败") from None
+                if not isinstance(manifest, dict):
+                    raise HTTPException(400, "manifest.json 结构非法")
+                scan = scan_package(names, zf.read)
     except zipfile.BadZipFile:
         raise HTTPException(400, "ZIP 文件损坏") from None
 
@@ -1716,6 +1739,9 @@ async def install_submission(
     # 处理数据库迁移文件：拷贝 ZIP 中的 alembic/versions/*.py
     _copy_migration_files(app_dir, sub.app_key)
 
+    # H5 前台静态产物（frontend/h5/ → static/apps/{key}/h5/，须在 frontend/dist 复制之后）
+    _copy_h5_bundle(app_dir, sub.app_key)
+
     # 立即执行数据库迁移（安装时建表，无需重启）
     warnings: list[str] = []
     try:
@@ -1871,7 +1897,11 @@ def _migration_revision_exists(revision_id: str) -> bool:
     pattern = re.compile(
         rf"""revision(?:\s*:\s*str)?\s*=\s*['\"]{re.escape(revision_id)}['\"]"""
     )
-    for f in ALEMBIC_VERSIONS_DIR.glob("*.py"):
+    # 必须递归：闭源迁移落在 versions/closed/ 等子目录，只扫根目录会把已存在的
+    # 闭源迁移判成「不存在」→ 重复拷贝 → alembic duplicate revision 直接失败。
+    for f in ALEMBIC_VERSIONS_DIR.rglob("*.py"):
+        if "__pycache__" in f.parts:
+            continue
         try:
             if pattern.search(f.read_text(encoding="utf-8")):
                 return True
@@ -1931,21 +1961,83 @@ def _current_migration_head() -> str | None:
     return None
 
 
-def _copy_migration_files(app_dir: Path, app_key: str) -> None:
-    """将 ZIP 中 alembic/versions/*.py 拷贝到平台迁移目录（跳过已存在的 revision）。
+# 闭源迁移子目录：ZIP 内 alembic/versions/<name>/*.py 属于闭源支线（与
+# scripts/check-migration-graph.py 的 CLOSED_DIR_NAMES 对应）。
+# 安装时**原样**落到客户平台 alembic/versions/<name>/：保留文件名、不改 down_revision
+# （根迁移锚定公开链固定节点，见 CLOSED_ANCHORS）。闭源迁移绝不能拷进公开 versions/
+# 根目录或重挂到平台当前 head —— 那等于把闭源链混进公开链。
+CLOSED_MIGRATION_DIRS = ("closed", "crm", "erp", "mes", "collect")
 
-    App 迁移在开发期生成时记录的 down_revision 是「当时的平台 head」。若原样拷贝，
-    多个 App 会各自挂到同一个旧 head 上 → 迁移链分叉出多个 head，alembic upgrade
-    会失败（且该异常会被安装流程 try/except 吞掉）。故在拷贝时把「指向 App 外部」的
-    down_revision 重定向到「安装时刻的平台当前 head」：
-      · App 内部自己串起来的链（down_revision 指向同一 App 的另一条迁移）保持不变；
-      · 指向 App 外部（平台迁移 / None）的那一条，改写为当前 head。
+
+def _copy_closed_migrations(migration_src: Path, app_key: str) -> int:
+    """把 ZIP 中 alembic/versions/<闭源目录>/*.py 原样拷贝到平台同名闭源目录。"""
+    copied = 0
+    for dname in CLOSED_MIGRATION_DIRS:
+        sub = migration_src / dname
+        if not sub.is_dir():
+            continue
+        dst_dir = ALEMBIC_VERSIONS_DIR / dname
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        for f in sorted(sub.glob("*.py")):
+            if f.name.startswith("_"):
+                continue
+            revision_id = _read_migration_revision(f)
+            if revision_id and _migration_revision_exists(revision_id):
+                log.info("store.migration_skipped", revision=revision_id,
+                         app_key=app_key, chain=dname)
+                continue
+            dst = dst_dir / f.name
+            if dst.exists():
+                # 同名不同 revision（极端情况）：加时间前缀避免覆盖已有闭源迁移
+                dst = dst_dir / f"{datetime.now():%Y%m%d_%H%M%S}_{app_key}_{f.name}"
+            shutil.copy2(f, dst)
+            log.info("store.closed_migration_copied", src=f"{dname}/{f.name}",
+                     dst=f"{dst_dir.name}/{dst.name}", app_key=app_key,
+                     revision=revision_id)
+            copied += 1
+    return copied
+
+
+def _copy_h5_bundle(app_dir: Path, app_key: str) -> bool:
+    """将 ZIP 内的 frontend/h5/ 复制到 static/apps/{key}/h5/（没有则跳过）。
+
+    闭源应用（如 mall）的 H5 前台随包分发已构建的静态产物：
+      frontend/h5/dist/       独立域名根路径版
+      frontend/h5/dist_shop/  后台域名 /shop/ 子路径版
+      frontend/h5/deploy_mall_h5.sh + DEPLOY.md  部署脚本与说明
+    安装后落在 static/apps/{key}/h5/，客户无需构建，按 DEPLOY.md 执行部署脚本即可。
+    必须在 frontend/dist 复制（会清空 static/apps/{key}/）之后调用。
+    """
+    h5_src = app_dir / "frontend" / "h5"
+    if not h5_src.is_dir():
+        return False
+    target_dir = FRONTEND_STATIC_DIR / app_key / "h5"
+    if target_dir.exists():
+        shutil.rmtree(target_dir)
+    shutil.copytree(h5_src, target_dir)
+    log.info("store.h5_bundle_copied", key=app_key, target=str(target_dir))
+    return True
+
+
+def _copy_migration_files(app_dir: Path, app_key: str) -> None:
+    """将 ZIP 中 alembic/versions 的迁移安装到平台迁移目录（跳过已存在的 revision）。
+
+    分两条互不相干的链：
+      · 闭源迁移（alembic/versions/closed/ 等闭源目录）：原样落盘到平台同名闭源目录，
+        不改文件名、不改 down_revision（闭源支线锚点固定在公开链上）。
+      · 公开迁移（alembic/versions/*.py 顶层文件）：沿用原有「重挂」逻辑 ——
+        App 迁移在开发期生成时记录的 down_revision 是「当时的平台 head」，
+        拷贝时把「指向 App 外部」的 down_revision 重定向到安装时刻的平台当前 head，
+        避免多个 App 各自挂旧 head 分叉；App 内部链保持不变。
     """
     migration_src = app_dir / "alembic" / "versions"
     if not migration_src.exists():
         return
 
-    # 1) 先筛出本次要落盘的迁移（已存在 revision 的跳过）—— 必须在拷贝前完成
+    if _copy_closed_migrations(migration_src, app_key):
+        log.info("store.closed_migration_done", app_key=app_key)
+
+    # 1) 先筛出本次要落盘的公开迁移（已存在 revision 的跳过）—— 必须在拷贝前完成
     files: list[Path] = []
     app_revisions: set[str] = set()
     for f in sorted(migration_src.iterdir()):
@@ -2080,6 +2172,9 @@ async def install_app_from_zip(
 
     # 数据库迁移文件
     _copy_migration_files(app_dir, safe_key)
+
+    # H5 前台静态产物（frontend/h5/ → static/apps/{key}/h5/，须在 frontend/dist 复制之后）
+    _copy_h5_bundle(app_dir, safe_key)
     warnings: list[str] = []
     try:
         from alembic.config import Config
