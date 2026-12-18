@@ -820,6 +820,8 @@ class Site(Base):
     geo: Mapped[dict | None] = mapped_column(json_column(), nullable=True)
     seo_defaults: Mapped[dict | None] = mapped_column(json_column(), nullable=True)
     settings: Mapped[dict | None] = mapped_column(json_column(), nullable=True)
+    # P0-5 额外绑定域名 / 别名白名单（不含协议与端口，小写）；主域名看 domain
+    allowed_hosts: Mapped[list | None] = mapped_column(json_column(), nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", index=True)
     sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

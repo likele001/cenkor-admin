@@ -15,6 +15,20 @@ from cenkor_admin.core.db import get_db
 router = APIRouter()
 
 
+async def _role_site_map(db: AsyncSession, role_ids: list[int]) -> dict[int, list[int]]:
+    """批量取每个角色授权的站点 id，返回 {role_id: [site_id, ...]}。"""
+    if not role_ids:
+        return {}
+    rows = await db.execute(
+        select(models.RoleSite.role_id, models.RoleSite.site_id)
+        .where(models.RoleSite.role_id.in_(role_ids))
+    )
+    out: dict[int, list[int]] = {}
+    for rid, sid in rows.all():
+        out.setdefault(rid, []).append(sid)
+    return out
+
+
 # ---- 角色 ----
 @router.get("/roles", response_model=dict[str, Any])
 async def list_roles(
@@ -30,6 +44,7 @@ async def list_roles(
     )
     result = await db.execute(select(models.Role).where(*conds).order_by(models.Role.id))
     roles = result.scalars().all()
+    site_map = await _role_site_map(db, [r.id for r in roles])
     return {
         "items": [
             {
@@ -38,6 +53,7 @@ async def list_roles(
                 "name": r.name,
                 "description": r.description,
                 "is_system": r.is_system,
+                "site_ids": site_map.get(r.id, []),
                 "created_at": r.created_at.isoformat() if r.created_at else None,
             }
             for r in roles
@@ -51,7 +67,7 @@ async def create_role(
     db: AsyncSession = Depends(get_db),
     _: auth_models.User = Depends(require_permission("rbac:role:write")),
 ):
-    role = models.Role(**body.model_dump(exclude={"permission_ids", "menu_ids"}))
+    role = models.Role(**body.model_dump(exclude={"permission_ids", "menu_ids", "site_ids"}))
     db.add(role)
     await db.flush()  # 拿 id
 
@@ -59,6 +75,8 @@ async def create_role(
         db.add(models.RolePermission(role_id=role.id, permission_id=pid))
     for mid in body.menu_ids:
         db.add(models.RoleMenu(role_id=role.id, menu_id=mid))
+    for sid in body.site_ids:
+        db.add(models.RoleSite(role_id=role.id, site_id=sid))
 
     await db.commit()
     await db.refresh(role)
@@ -80,6 +98,9 @@ async def get_role(
     menu_result = await db.execute(
         select(models.RoleMenu.menu_id).where(models.RoleMenu.role_id == role_id)
     )
+    site_result = await db.execute(
+        select(models.RoleSite.site_id).where(models.RoleSite.role_id == role_id)
+    )
     return {
         "id": role.id,
         "code": role.code,
@@ -88,6 +109,7 @@ async def get_role(
         "is_system": role.is_system,
         "permission_ids": list(perm_result.scalars().all()),
         "menu_ids": list(menu_result.scalars().all()),
+        "site_ids": list(site_result.scalars().all()),
         "created_at": role.created_at.isoformat() if role.created_at else None,
     }
 
@@ -104,16 +126,20 @@ async def update_role(
         raise HTTPException(404, "Role not found")
     if role.is_system and body.name is not None:
         pass  # 允许改描述，code 不可改
-    for k, v in body.model_dump(exclude_unset=True, exclude={"permission_ids", "menu_ids"}).items():
+    for k, v in body.model_dump(exclude_unset=True, exclude={"permission_ids", "menu_ids", "site_ids"}).items():
         setattr(role, k, v)
     if body.permission_ids is not None:
         await db.execute(delete(models.RolePermission).where(models.RolePermission.role_id == role_id))
         for pid in body.permission_ids:
-            db.add(models.RolePermission(role_id=role_id, permission_id=pid))
+            db.add(models.RolePermission(role_id=role.id, permission_id=pid))
     if body.menu_ids is not None:
         await db.execute(delete(models.RoleMenu).where(models.RoleMenu.role_id == role_id))
         for mid in body.menu_ids:
             db.add(models.RoleMenu(role_id=role_id, menu_id=mid))
+    if body.site_ids is not None:
+        await db.execute(delete(models.RoleSite).where(models.RoleSite.role_id == role_id))
+        for sid in body.site_ids:
+            db.add(models.RoleSite(role_id=role_id, site_id=sid))
     await db.commit()
     await db.refresh(role)
     return role

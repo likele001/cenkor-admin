@@ -21,20 +21,23 @@ import html as html_lib
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cenkor_admin.apps.cms import analytics_models as am
 from cenkor_admin.apps.cms import models as cms_models
+from cenkor_admin.apps.cms import readback as rb
 from cenkor_admin.core.secrets import decrypt_secret
 
 log = structlog.get_logger()
 
 MAX_ATTEMPTS = 3
+#: 重试退避封顶分钟数；指数退避 2^(attempts-1)，超出按封顶算。
+RETRY_BACKOFF_CAP_MINUTES = 30
 
 WECHAT_TOKEN_URL = "https://api.weixin.qq.com/cgi-bin/token"
 WECHAT_DRAFT_URL = "https://api.weixin.qq.com/cgi-bin/draft/add"
@@ -571,6 +574,8 @@ async def run_job(db: AsyncSession, job: Any) -> PublishResult:
         job.status = "failed"
         job.error = "渠道已被删除"
         job.finished_at = now
+        job.readback_status = rb.READBACK_SKIPPED
+        job.readback_note = "渠道已被删除，未做前台回读"
         await db.commit()
         return PublishResult(ok=False, error=job.error)
 
@@ -578,6 +583,8 @@ async def run_job(db: AsyncSession, job: Any) -> PublishResult:
         job.status = "failed"
         job.error = "条目不存在或已删除"
         job.finished_at = now
+        job.readback_status = rb.READBACK_FAILED
+        job.readback_note = rb.format_note(rb.READBACK_FAILED)
         await db.commit()
         return PublishResult(ok=False, error=job.error)
 
@@ -586,6 +593,8 @@ async def run_job(db: AsyncSession, job: Any) -> PublishResult:
         job.status = "failed"
         job.error = f"未知渠道类型：{channel.channel_type}"
         job.finished_at = now
+        job.readback_status = rb.READBACK_SKIPPED
+        job.readback_note = "未知渠道类型，未做前台回读"
         await db.commit()
         return PublishResult(ok=False, error=job.error)
 
@@ -601,13 +610,44 @@ async def run_job(db: AsyncSession, job: Any) -> PublishResult:
         job.external_id = result.external_id
         job.external_url = result.external_url
         job.error = None
+        # P0-4 前台回读：仅本站官网渠道做库内同口径复核；其余渠道跳过回读。
+        # 重新从库加载，避免拿到内存里尚未落库的脏状态。
+        if channel.channel_type == "builtin" and entry is not None:
+            fresh = await db.get(cms_models.Entry, job.entry_id)
+            if fresh is None:
+                job.readback_status = rb.READBACK_FAILED
+                job.readback_note = rb.format_note(rb.READBACK_FAILED)
+            else:
+                rb_status, checks = rb.inspect_entry(fresh)
+                job.readback_status = rb_status
+                job.readback_note = rb.format_note(rb_status, checks)
+                if rb_status in (rb.READBACK_MISMATCH, rb.READBACK_FAILED):
+                    bad = [c["code"] for c in checks if not c["ok"]]
+                    log.warning(
+                        "cms.publish.readback_mismatch",
+                        job_id=job.id,
+                        entry_id=entry.id,
+                        readback_status=rb_status,
+                        failed_checks=bad,
+                        note=job.readback_note,
+                    )
+        else:
+            job.readback_status = rb.READBACK_SKIPPED
+            job.readback_note = rb.format_note(rb.READBACK_SKIPPED)
     elif job.attempts < MAX_ATTEMPTS:
-        # 还有重试机会就退回 pending，让下一轮 tick 再试
+        # 还有重试机会：退回 pending，按指数退避到点再试，避免每轮 tick 立即重打。
+        # 复用现有 scheduled_at 作为下次重试时间，不另加列。
+        backoff_min = min(2 ** (job.attempts - 1), RETRY_BACKOFF_CAP_MINUTES)
         job.status = "pending"
+        job.scheduled_at = now + timedelta(minutes=backoff_min)
         job.error = (result.error or "")[:2000]
+        job.readback_status = rb.READBACK_PENDING
+        job.readback_note = rb.format_note(rb.READBACK_PENDING)
     else:
         job.status = "failed"
         job.error = (result.error or "")[:2000]
+        job.readback_status = rb.READBACK_SKIPPED
+        job.readback_note = "渠道未落地，未做前台回读：" + (result.error or "")[:500]
     if result.payload:
         job.payload = result.payload
     await db.commit()
@@ -626,11 +666,22 @@ async def run_job(db: AsyncSession, job: Any) -> PublishResult:
 
 
 async def run_pending(db: AsyncSession, *, limit: int = 10) -> dict[str, int]:
-    """执行待处理任务。挂在 scheduler.tick 上，每轮跑几条。"""
+    """执行待处理任务。挂在 scheduler.tick 上，每轮跑几条。
+
+    退避中的任务 ``scheduled_at`` 在未来，本轮跳过；新入队任务该字段为空，
+    立即执行。
+    """
+    now = datetime.now(UTC)
     rows = (
         await db.execute(
             select(am.CmsPublishJob)
-            .where(am.CmsPublishJob.status == "pending")
+            .where(
+                am.CmsPublishJob.status == "pending",
+                or_(
+                    am.CmsPublishJob.scheduled_at.is_(None),
+                    am.CmsPublishJob.scheduled_at <= now,
+                ),
+            )
             .order_by(am.CmsPublishJob.id)
             .limit(limit)
         )

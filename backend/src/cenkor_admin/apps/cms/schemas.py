@@ -389,6 +389,13 @@ class SiteConfigUpdate(BaseModel):
     description: str | None = None
 
 
+class SiteConnectionUpdate(BaseModel):
+    """站点 AI 接入元信息更新（只改环境 / 接入状态，不录入密钥）。"""
+
+    environment: Literal["prod", "staging"] | None = None
+    connection_status: Literal["pending", "connected", "offline"] | None = None
+
+
 # ============================================================
 # News
 # ============================================================

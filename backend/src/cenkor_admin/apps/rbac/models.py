@@ -27,6 +27,7 @@ class Role(Base):
     permissions: Mapped[list[RolePermission]] = relationship(back_populates="role", cascade="all, delete-orphan")
     menus: Mapped[list[RoleMenu]] = relationship(back_populates="role", cascade="all, delete-orphan")
     users: Mapped[list[UserRole]] = relationship(back_populates="role", cascade="all, delete-orphan")
+    sites: Mapped[list[RoleSite]] = relationship(back_populates="role", cascade="all, delete-orphan")
 
 
 # ---- 权限 ----
@@ -79,6 +80,18 @@ class RoleMenu(Base):
 
     role: Mapped[Role] = relationship(back_populates="menus")
     menu: Mapped[Menu] = relationship()
+
+
+# ---- 角色-站点授权（P1-4b）：一个角色可被限定在指定站点 ----
+class RoleSite(Base):
+    __tablename__ = "rbac_role_sites"
+    __table_args__ = (UniqueConstraint("role_id", "site_id", name="uq_role_site"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    role_id: Mapped[int] = mapped_column(ForeignKey("rbac_roles.id", ondelete="CASCADE"), index=True)
+    site_id: Mapped[int] = mapped_column(ForeignKey("cms_sites.id", ondelete="CASCADE"), index=True)
+
+    role: Mapped[Role] = relationship(back_populates="sites")
 
 
 # ---- 用户-角色关联 ----

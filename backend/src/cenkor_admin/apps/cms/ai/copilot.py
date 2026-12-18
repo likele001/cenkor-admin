@@ -51,6 +51,7 @@ _KIND_DRAFT = "entry_draft"
 _KIND_TAG = "auto_tag"
 _KIND_TRANSLATE = "translate"
 _KIND_SEO = "seo"
+_KIND_GEO = "geo_card"
 _KIND_REWRITE = "text_rewrite"
 
 
@@ -1738,6 +1739,154 @@ async def suggest_seo(
     )
 
     return {"seo": seo, "_meta": result.meta()}
+
+
+# ---------------------------------------------------------------------------
+# 5b) GEO：面向答案引擎的「答案卡 + 问答对」
+# ---------------------------------------------------------------------------
+# 与 SEO 的分工：SEO 是给排名算法看的（标题/描述/关键词），GEO 是给答案引擎
+# 看的 —— ChatGPT、豆包、Perplexity 这类引擎不会把整篇读完再排，它们抽一段
+# 能直接回答用户提问的话，并要求有出处。所以这里要的不是关键词密度，而是：
+#   1) 一句能被原样引用的答案（自带主谓宾，脱离上下文也读得懂）
+#   2) 3~5 组真实会被问到的问答，答案必须能在正文里找到依据
+# 缺依据的问答宁可不要：答案引擎引用一次错误内容，信任损失远大于少一条 QA。
+
+_GEO_SYSTEM = """你是 GEO（生成式引擎优化）专家，目标是被 AI 答案引擎原样引用。
+
+只输出一个 JSON 对象（以 { 开头、以 } 结尾），不要数组、不要任何解释文字：
+{
+  "answer": "一句话答案，60~110 字。必须能脱离上下文独立读懂，含主体、做了什么、关键数字或结论。不要以「本文」「这篇文章」开头，不要 Markdown",
+  "faq": [
+    {"q": "用户真的会这样搜/问的一句话问题", "a": "直接回答，40~120 字，可在正文中找到依据"}
+  ],
+  "entities": ["3~6 个关键实体：品牌/产品/技术/标准名，用原文写法"],
+  "citation_hint": "一句话说明本文最适合被引用来回答哪类问题"
+}
+
+硬性规则：
+1. 只能使用正文中出现的事实、数字、名称；正文没写的，宁可不写，绝不补全
+2. faq 给 3~5 组，问题要像真人提问（「X 是什么」「X 和 Y 有什么区别」），不要写成标题
+3. 答案里不要出现「根据上文」「如上所述」这类依赖上下文的指代
+4. 不要输出关键词堆砌、不要罗列同义词
+5. 中文内容用中文答；输出语言与正文一致"""
+
+
+async def suggest_geo(
+    session: AsyncSession,
+    entry: Entry,
+    *,
+    created_by: int | None = None,
+    lang: str = "zh-CN",
+) -> dict[str, Any]:
+    """生成 GEO 答案卡与问答对。**只返回建议，不写库**。
+
+    不在这里直接落 ``entry.seo`` 的原因和 SEO 一致：答案卡是会被答案引擎
+    原样引用的话，一旦模型写飘，运营必须能改完再保存。自动落库等于把未经
+    人工确认的表述直接挂到公开页面。
+    """
+    llm = get_llm()
+
+    raw_text = str(
+        (entry.content or {}).get("text")
+        or (entry.content or {}).get("content_md")
+        or ""
+    )
+    body_text = re.sub(r"<[^>]+>", " ", raw_text)
+    body_text = html.unescape(re.sub(r"\s+", " ", body_text)).strip()[:4000]
+    if not body_text:
+        # 正文不在 text/content_md（如纯结构化字段页）时退回整包 JSON，
+        # 总比让模型对着空字符串编造要好。
+        body_text = json.dumps(entry.content or {}, ensure_ascii=False)[:4000]
+    user_msg = (
+        f"标题：{entry.title}\n"
+        f"正文：{body_text}\n"
+        f"自定义字段：{json.dumps(entry.custom_fields or {}, ensure_ascii=False)[:1200]}\n"
+        f"（输出语言：{lang}）"
+    )
+    messages = [
+        {
+            "role": "system",
+            "content": await _with_memory(
+                session,
+                await prompts.get(session, "geo", _GEO_SYSTEM),
+                entry_id=entry.id,
+            ),
+        },
+        {"role": "user", "content": user_msg},
+    ]
+
+    try:
+        raw, result = await llm.chat_json(
+            messages, temperature=0.3, max_tokens=1200, timeout=180, max_retries=1
+        )
+    except Exception as exc:
+        await _record(
+            session,
+            kind=_KIND_GEO,
+            target=f"entry:{entry.id}",
+            result=None,
+            status="failed",
+            error=str(exc),
+            created_by=created_by,
+            prompt=user_msg,
+        )
+        raise
+
+    raw = _as_object(raw, "GEO")
+
+    faq: list[dict[str, str]] = []
+    for it in (raw.get("faq") or [])[:5]:
+        if not isinstance(it, dict):
+            continue
+        q = str(it.get("q") or it.get("question") or "").strip()
+        a = str(it.get("a") or it.get("answer") or "").strip()
+        if q and a:
+            faq.append({"q": q[:200], "a": a[:600]})
+
+    geo = {
+        "answer": str(raw.get("answer") or "").strip()[:600],
+        "faq": faq,
+        "entities": [
+            str(e).strip()[:60] for e in (raw.get("entities") or []) if str(e).strip()
+        ][:8],
+        "citation_hint": str(raw.get("citation_hint") or "").strip()[:300],
+    }
+
+    if not geo["answer"]:
+        # 没有答案卡就没有 GEO 价值：宁可报错让人重试，也不落一条空壳
+        await _record(
+            session,
+            kind=_KIND_GEO,
+            target=f"entry:{entry.id}",
+            result=result,
+            status="failed",
+            error="模型未返回 answer",
+            created_by=created_by,
+            prompt=user_msg,
+        )
+        raise ValueError("模型未返回可用的答案卡，请重试")
+
+    await _record(
+        session,
+        kind=_KIND_GEO,
+        target=f"entry:{entry.id}",
+        result=result,
+        params={"faq": len(faq)},
+        created_by=created_by,
+        prompt=user_msg,
+    )
+
+    # 会话记忆：后续改写/翻译要沿用这张答案卡的口径，不能各说各话
+    await _remember(
+        session,
+        entry.id,
+        kind="geo",
+        content=f"GEO 答案「{geo['answer'][:120]}」；问答 {len(faq)} 组",
+        created_by=created_by,
+        title=entry.title,
+    )
+
+    return {"geo": geo, "_meta": result.meta()}
 
 
 # ---------------------------------------------------------------------------

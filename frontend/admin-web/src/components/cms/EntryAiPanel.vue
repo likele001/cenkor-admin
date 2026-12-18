@@ -77,6 +77,19 @@ interface VideoJob {
   og_image: string | null
 }
 
+/** GEO 答案卡：会被 AI 答案引擎原样引用，所以必须可人工编辑后再保存 */
+interface GeoFaq {
+  q: string
+  a: string
+}
+
+interface GeoCard {
+  answer: string
+  faq: GeoFaq[]
+  entities: string[]
+  citation_hint: string
+}
+
 const props = withDefaults(
   defineProps<{
     entryId: number | null
@@ -109,6 +122,10 @@ const aiUnavailable = ref(false)
 
 const summary = ref('')
 const seo = ref<Record<string, any> | null>(null)
+// GEO：答案卡 + 问答对，独立于 SEO。生成后必须人工确认再保存 —— 这段文字
+// 会被 AI 引擎原样引用，比 meta 描述容错空间小得多。
+const geo = ref<GeoCard | null>(null)
+const geoSaved = ref(false)
 const targetLangs = ref<string[]>([])
 
 const REDIST_CHANNELS: { key: RedistChannel; label: string; hint: string }[] = [
@@ -230,6 +247,73 @@ async function makeSeo() {
   } finally {
     busy.value = ''
   }
+}
+
+async function makeGeo() {
+  if (!canEntryOp.value) return
+  reset()
+  busy.value = 'geo'
+  geo.value = null
+  geoSaved.value = false
+  try {
+    const { data } = await api.post(
+      `/api/v1/cms/ai/entries/${props.entryId}/geo`,
+      { lang: props.lang },
+      { timeout: 180_000 },
+    )
+    const g = data.geo || data
+    geo.value = {
+      answer: String(g.answer || ''),
+      faq: Array.isArray(g.faq) ? g.faq.map((f: any) => ({ q: f.q || '', a: f.a || '' })) : [],
+      entities: Array.isArray(g.entities) ? g.entities : [],
+      citation_hint: String(g.citation_hint || ''),
+    }
+    if (!geo.value.answer) errorMsg.value = '没有生成答案卡，稍后再试'
+  } catch (e: any) {
+    errorMsg.value = errText(e)
+  } finally {
+    busy.value = ''
+  }
+}
+
+/**
+ * 保存 GEO 到条目。
+ *
+ * 成功后必须把 geo 回写给父组件的 seo 对象：父组件保存条目时是整体提交
+ * seo 的，内存里没有 geo 就会把它刚存好的值覆盖掉 —— 表现为「刷新后 GEO
+ * 消失」，且不报错，最难查。
+ */
+async function saveGeo() {
+  if (!geo.value || !canEntryOp.value || busy.value) return
+  busy.value = 'geo-save'
+  try {
+    const payload = {
+      answer: geo.value.answer,
+      faq: geo.value.faq.filter((f) => f.q.trim() && f.a.trim()),
+      entities: geo.value.entities,
+      citation_hint: geo.value.citation_hint,
+    }
+    const { data } = await api.put(
+      `/api/v1/cms/ai/entries/${props.entryId}/geo`,
+      payload,
+      { timeout: 60_000 },
+    )
+    emit('apply-seo', { geo: data.geo || payload })
+    geoSaved.value = true
+  } catch (e: any) {
+    errorMsg.value = errText(e)
+  } finally {
+    busy.value = ''
+  }
+}
+
+function addFaq() {
+  if (!geo.value || geo.value.faq.length >= 8) return
+  geo.value.faq.push({ q: '', a: '' })
+}
+
+function removeFaq(i: number) {
+  geo.value?.faq.splice(i, 1)
 }
 
 async function doTranslate() {
@@ -546,6 +630,74 @@ function slugify(s: string): string {
           <button class="btn-ghost text-xs px-2 py-0.5" @click="applySlug">{{ $t('entryAiPanel.按_nw5dsf') }}</button>
           <button class="btn-ghost text-xs px-2 py-0.5" @click="applySeo">应用到条目</button>
           <button class="text-xs text-ink-400 hover:text-ink-700 px-1" @click="seo = null">{{ $t('entryAiPanel.收起_hzpd') }}</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- GEO：给 AI 答案引擎的答案卡（会被原样引用，必须人工过一眼再保存） -->
+    <div class="border-t border-ink-100 pt-3">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-medium text-ink-700">GEO 答案卡</span>
+        <button
+          class="text-xs text-violet-600 hover:text-violet-800 disabled:text-ink-300"
+          :disabled="!canEntryOp"
+          aria-label="AI 生成 GEO 答案卡"
+          title="AI 生成 GEO 答案卡"
+          @click="makeGeo"
+        >
+          {{ busy === 'geo' ? '生成中…' : 'AI 生成' }}
+        </button>
+      </div>
+      <p class="mt-0.5 text-[11px] text-ink-400">
+        面向 AI 搜索与答案引擎：一段可被直接引用的答案 + 3~5 组问答
+      </p>
+      <p v-if="!entryId" class="mt-1 text-xs text-ink-400">先保存一次再生成</p>
+      <div v-if="geo" class="mt-1.5 space-y-2 text-xs">
+        <textarea
+          v-model="geo.answer"
+          rows="4"
+          class="input w-full"
+          placeholder="一句话答案，脱离上下文也要能读懂"
+        ></textarea>
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="text-ink-400">问答（{{ geo.faq.length }}）</span>
+            <button class="text-xs text-ink-500 hover:text-ink-800" @click="addFaq">+ 加一条</button>
+          </div>
+          <div
+            v-for="(f, i) in geo.faq"
+            :key="i"
+            class="rounded border border-ink-100 p-1.5 space-y-1"
+          >
+            <div class="flex gap-1">
+              <input v-model="f.q" class="input flex-1" placeholder="用户会怎么问" />
+              <button class="text-ink-300 hover:text-red-500 px-1" @click="removeFaq(i)">×</button>
+            </div>
+            <textarea
+              v-model="f.a"
+              rows="2"
+              class="input w-full"
+              placeholder="直接回答，正文里要有依据"
+            ></textarea>
+          </div>
+        </div>
+        <div v-if="geo.entities.length" class="flex flex-wrap gap-1">
+          <span
+            v-for="e in geo.entities"
+            :key="e"
+            class="px-1.5 py-0.5 rounded bg-ink-100 text-ink-600"
+          >{{ e }}</span>
+        </div>
+        <div v-if="geoSaved" class="text-emerald-600">已保存到条目，发布后答案引擎可见</div>
+        <div class="flex gap-2 pt-0.5">
+          <button
+            class="btn-ghost text-xs px-2 py-0.5"
+            :disabled="busy === 'geo-save'"
+            @click="saveGeo"
+          >
+            {{ busy === 'geo-save' ? '保存中…' : '保存到条目' }}
+          </button>
+          <button class="text-xs text-ink-400 hover:text-ink-700 px-1" @click="geo = null">收起</button>
         </div>
       </div>
     </div>

@@ -7,13 +7,14 @@ from typing import Any
 
 import structlog
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cenkor_admin.api.deps import get_current_user
 from cenkor_admin.apps.auth import models as auth_models
 from cenkor_admin.apps.cms import models, schemas, url_resolver
+from cenkor_admin.apps.cms import site_connection as conn_svc
 from cenkor_admin.core.compat import order_nulls_last
 from cenkor_admin.core.config import get_settings
 from cenkor_admin.core.db import get_db
@@ -432,6 +433,56 @@ async def _archive_url_rule(db: AsyncSession, key: str, old_value: Any) -> None:
     两处都要用，留两份实现迟早会分叉。
     """
     await url_resolver.archive_rule(db, key[len("url.") :], old_value)
+
+
+# ---- 站点 AI 接入连接清单（P0-3） ----
+# 只输出元信息与环境变量名，不回显、不录入任何真实密钥；
+# 鉴权由 RBAC 守卫按 /sites 前缀统一拦截（读 cms:site:read，写 cms:site:write）。
+
+
+async def _load_all_sites(db: AsyncSession) -> list[models.Site]:
+    result = await db.execute(select(models.Site).order_by(models.Site.sort, models.Site.id))
+    return list(result.scalars().all())
+
+
+@router.get("/sites/connections", response_model=dict[str, Any])
+async def list_site_connections(db: AsyncSession = Depends(get_db)):
+    """站点接入清单：新 Agent 凭清单 + 环境变量完成连通测试。"""
+    cfg = get_settings()
+    sites = await _load_all_sites(db)
+    return conn_svc.build_export_payload(sites, cfg.MCP_ENABLED, cfg.MCP_ALLOW_WRITE)
+
+
+@router.get("/sites/connections/export", response_model=dict[str, Any])
+async def export_site_connections(db: AsyncSession = Depends(get_db)):
+    """导出 `.cenkor/sites.json`（仅元信息，绝不含真实密钥）。"""
+    cfg = get_settings()
+    sites = await _load_all_sites(db)
+    payload = conn_svc.build_export_payload(sites, cfg.MCP_ENABLED, cfg.MCP_ALLOW_WRITE)
+    return JSONResponse(
+        content=payload,
+        headers={"Content-Disposition": 'attachment; filename=".cenkor/sites.json"'},
+    )
+
+
+@router.put("/sites/{site_id}/connection", response_model=dict[str, Any])
+async def update_site_connection(
+    site_id: int,
+    body: schemas.SiteConnectionUpdate,
+    db: AsyncSession = Depends(get_db),
+):
+    """更新站点接入元信息（环境 / 接入状态），不录入密钥。"""
+    site = await db.get(models.Site, site_id)
+    if not site:
+        raise HTTPException(404, "站点不存在")
+    try:
+        conn_svc.merge_connection(site, body.environment, body.connection_status)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    await db.commit()
+    await db.refresh(site)
+    cfg = get_settings()
+    return {"site": conn_svc.connection_item(site, cfg.MCP_ENABLED, cfg.MCP_ALLOW_WRITE)}
 
 
 # ---- helpers ----

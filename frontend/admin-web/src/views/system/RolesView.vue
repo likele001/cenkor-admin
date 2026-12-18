@@ -13,6 +13,7 @@ interface Role {
   description: string | null
   is_system: boolean
   created_at: string
+  site_ids: number[]
 }
 
 interface Permission {
@@ -22,8 +23,15 @@ interface Permission {
   name: string
 }
 
+interface SiteOption {
+  id: number
+  name: string
+  allowed_hosts: string[] | null
+}
+
 const roles = ref<Role[]>([])
 const permissions = ref<Permission[]>([])
+const sites = ref<SiteOption[]>([])
 const loading = ref(true)
 const error = ref('')
 const showDialog = ref(false)
@@ -37,18 +45,21 @@ const form = ref({
   description: '',
   permission_ids: [] as number[],
   menu_ids: [] as number[],
+  site_ids: [] as number[],
 })
 
 async function load() {
   loading.value = true
   error.value = ''
   try {
-    const [r, p] = await Promise.all([
+    const [r, p, s] = await Promise.all([
       api.get('/api/v1/rbac/roles', { params: { search: search.value || undefined } }),
       api.get('/api/v1/rbac/permissions'),
+      api.get('/api/v1/cms/sites'),
     ])
     roles.value = r.data.items
     permissions.value = p.data
+    sites.value = s.data || []
   } catch (e: any) {
     error.value = e?.response?.data?.detail || t("caseEdit.loadFailed")
   } finally {
@@ -58,7 +69,7 @@ async function load() {
 
 function openNew() {
   isNew.value = true
-  form.value = { id: 0, code: '', name: '', description: '', permission_ids: [], menu_ids: [] }
+  form.value = { id: 0, code: '', name: '', description: '', permission_ids: [], menu_ids: [], site_ids: [] }
   showDialog.value = true
 }
 
@@ -73,6 +84,7 @@ async function openEdit(r: Role) {
       description: data.description || '',
       permission_ids: data.permission_ids || [],
       menu_ids: data.menu_ids || [],
+      site_ids: data.site_ids || [],
     }
     showDialog.value = true
   } catch (e: any) {
@@ -197,6 +209,16 @@ watch(search, () => { load() })
                 </div>
               </div>
             </div>
+          </div>
+          <div v-if="sites.length">
+            <label class="block text-sm font-medium mb-2">授权站点（{{ sites.length }} 个）</label>
+            <div class="border border-ink-200 rounded-xl p-3 max-h-60 overflow-y-auto space-y-1">
+              <label v-for="s in sites" :key="s.id" class="flex items-center gap-2 text-sm">
+                <input type="checkbox" :value="s.id" v-model="form.site_ids" class="rounded" />
+                <span>{{ s.name }} <code class="text-xs text-ink-400">{{ (s.allowed_hosts || []).join('、') }}</code></span>
+              </label>
+            </div>
+            <p class="text-xs text-ink-400 mt-1.5">勾选后，该角色成员仅可访问授权站点；超管不受此限制。</p>
           </div>
           <div v-if="error" class="text-sm text-red-600">{{ error }}</div>
           <div class="flex gap-3 pt-2">

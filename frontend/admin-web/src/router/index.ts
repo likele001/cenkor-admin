@@ -93,6 +93,8 @@ const routes: RouteRecordRaw[] = [
       { path: 'cms/news/:id', name: 'cms-news-edit', component: NewsEditView, meta: { permission: 'cms:news:write' } },
       { path: 'cms/site', name: 'cms-site', component: SiteConfigView, meta: { permission: 'cms:site:read' } },
       { path: 'cms/home-blocks', name: 'cms-home-blocks', component: HomeBlocksView, meta: { permission: 'cms:site:read' } },
+      { path: 'cms/ads', name: 'cms-ads', component: () => import('@/views/cms/AdSlotsView.vue'), meta: { permission: 'cms:site:read' } },
+      { path: 'cms/ads/:slotId/creatives', name: 'cms-ads-creatives', component: () => import('@/views/cms/AdCreativesView.vue'), meta: { permission: 'cms:site:read' } },
       { path: 'cms/sites', name: 'cms-sites', component: SitesView, meta: { permission: 'cms:site:read' } },
       { path: 'cms/site-plans', name: 'cms-site-plans', component: SitePlanView, meta: { permission: 'cms:site:read' } },
       { path: 'cms/url-rules', name: 'cms-url-rules', component: UrlRulesView, meta: { permission: 'cms:site:read' } },

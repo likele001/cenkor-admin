@@ -690,3 +690,642 @@ async def _hook_refresh_stats() -> None:
     except Exception as exc:
         # 汇总失败不能影响定时发布 —— 那条链路比统计数据重要得多
         log.warning("cms.stats.tick_failed", error=str(exc))
+
+
+# ---------------------------------------------------------------------------
+# 外部平台效果回流（抖音 / 小红书 / 公众号 …）
+#
+# 站内埋点只能回答「点进官网的人做了什么」，回答不了「抖音那条视频推出去
+# 之后有多少人看见、多少人互动」。这段补的就是后半截：平台后台的曝光、
+# 播放、点赞、评论、分享、收藏、涨粉按「平台 × 内容 × 日」落库，看板才能
+# 把「哪个平台值得继续投」「哪条内容值得改写成网页版」说清楚。
+#
+# 数据靠补录和导入进来：平台没有统一 API，运营从后台复制一张表最快。
+# 所以这里刻意容忍中文表头和「1.2万」这种写法 —— 不让人先去做数据清洗。
+# ---------------------------------------------------------------------------
+
+_PLATFORM_ALIASES: dict[str, str] = {
+    "douyin": "douyin",
+    "抖音": "douyin",
+    "抖音短视频": "douyin",
+    "tiktok": "douyin",
+    "xiaohongshu": "xiaohongshu",
+    "小红书": "xiaohongshu",
+    "xhs": "xiaohongshu",
+    "redbook": "xiaohongshu",
+    "wechat_mp": "wechat_mp",
+    "wechat": "wechat_mp",
+    "mp": "wechat_mp",
+    "公众号": "wechat_mp",
+    "微信公众号": "wechat_mp",
+    "shipinhao": "shipinhao",
+    "视频号": "shipinhao",
+    "bilibili": "bilibili",
+    "b站": "bilibili",
+    "linkedin": "linkedin",
+    "webhook": "webhook",
+}
+
+PLATFORM_LABELS: dict[str, str] = {
+    "douyin": "抖音",
+    "xiaohongshu": "小红书",
+    "wechat_mp": "公众号",
+    "shipinhao": "视频号",
+    "bilibili": "B站",
+    "linkedin": "LinkedIn",
+    "webhook": "Webhook",
+    "other": "其他",
+}
+
+# 指标列 → 可接受的表头别名。运营从平台后台复制出来的表头五花八门，
+# 含中文含单位，先认表头再谈口径，比要求人改列名省事得多。
+_METRIC_ALIASES: dict[str, tuple[str, ...]] = {
+    "impressions": ("impressions", "曝光", "曝光量", "展现", "展现量"),
+    "views": ("views", "播放", "播放量", "观看", "阅读"),
+    "clicks": ("clicks", "点击", "点击量", "主页访问"),
+    "likes": ("likes", "点赞", "赞", "点赞量"),
+    "comments": ("comments", "评论", "评论量"),
+    "shares": ("shares", "分享", "转发", "分享量"),
+    "saves": ("saves", "收藏", "收藏量"),
+    "follows": ("follows", "涨粉", "新增粉丝", "新增关注"),
+    "conversions": ("conversions", "转化", "线索", "转化数"),
+}
+
+_SOURCE_VALUES = ("manual", "import", "api")
+
+
+def normalize_platform(raw: Any) -> str:
+    """平台名归一。'抖音短视频' / 'douyin' / 'Douyin' 都落到 douyin。"""
+    key = str(raw or "").strip().lower()
+    return _PLATFORM_ALIASES.get(key, "other")
+
+
+def _num(raw: Any) -> int:
+    """把平台后台的写法转成整数：'1,234'、'1.2万'、'3.5k'、'—' 都能吃。"""
+    if raw is None:
+        return 0
+    if isinstance(raw, (int, float)):
+        return int(raw)
+    s = str(raw).strip().replace(",", "").replace("，", "").replace(" ", "")
+    if not s or s in ("—", "-", "--", "暂无"):
+        return 0
+    mult = 1
+    if s.endswith(("万", "w", "W")):
+        mult, s = 10_000, s[:-1]
+    elif s.endswith("亿"):
+        mult, s = 100_000_000, s[:-1]
+    elif s.endswith(("k", "K")):
+        mult, s = 1_000, s[:-1]
+    try:
+        return round(float(s) * mult)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _pick(row: dict[str, Any], field: str) -> int:
+    for key in _METRIC_ALIASES[field]:
+        if key in row and row[key] not in (None, ""):
+            return _num(row[key])
+    return 0
+
+
+def _to_date(raw: Any) -> date | None:
+    """把各种日期写法转成 date 对象。
+
+    必须真的转成 date：asyncpg 绑定 Date 列时只认 date，传
+    '2026-12-14' 这种字符串会在绑定阶段抛 DataError。平台导出的日期还可能
+    是 2026/12/14 或 2026年12月14日，这里一起吃掉。
+    """
+    if isinstance(raw, date):
+        return raw
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    for token in ("年", "月", "/", "."):
+        s = s.replace(token, "-")
+    s = s.replace("日", "").split(" ")[0].split("T")[0]
+    parts = [p for p in s.split("-") if p != ""]
+    if len(parts) != 3:
+        return None
+    try:
+        return date(int(parts[0]), int(parts[1]), int(parts[2]))
+    except (TypeError, ValueError):
+        return None
+
+
+async def _resolve_entry_id(db: AsyncSession, *, site_id: int, title: str) -> int:
+    """平台导出表通常只有标题没有 id，这里按标题反查条目。
+
+    先精确匹配标题或 slug；不中再拿标题前 24 个字做包含匹配（平台标题经常
+    被追加话题标签或被截断）。仍然找不到就返回 0，记成账号级数据 —— 宁可
+    少挂一条，也不要把数字挂到错误的内容上，那会直接污染「哪篇值得复制」。
+    """
+    t = (title or "").strip()
+    if not t:
+        return 0
+    hit = await db.execute(
+        text(
+            """
+            SELECT id FROM cms_entries
+            WHERE site_id = :sid AND deleted_at IS NULL
+              AND (title = :t OR slug = :t)
+            LIMIT 1
+            """
+        ),
+        {"sid": site_id, "t": t},
+    )
+    found = hit.scalar()
+    if found:
+        return int(found)
+    head = t[:24]
+    if len(head) < 6:
+        return 0
+    hit = await db.execute(
+        text(
+            """
+            SELECT id FROM cms_entries
+            WHERE site_id = :sid AND deleted_at IS NULL AND title LIKE :like
+            ORDER BY published_at DESC NULLS LAST
+            LIMIT 1
+            """
+        ),
+        {"sid": site_id, "like": f"%{head}%"},
+    )
+    found = hit.scalar()
+    return int(found) if found else 0
+
+
+async def _latest_external_url(
+    db: AsyncSession, *, entry_id: int, platform: str
+) -> str:
+    """没给链接时，从发布任务里带出这条内容在该平台的真实地址。
+
+    补录的人多半不知道链接，而发布任务里已经存过 external_url。能自动带上
+    就别让他再去平台复制一遍。
+    """
+    if entry_id <= 0:
+        return ""
+    hit = await db.execute(
+        text(
+            """
+            SELECT j.external_url
+            FROM cms_publish_jobs j
+            JOIN cms_publish_channels c ON c.id = j.channel_id
+            WHERE j.entry_id = :eid
+              AND j.status = 'success'
+              AND j.external_url IS NOT NULL AND j.external_url <> ''
+              AND (c.channel_key = :plat OR c.channel_type = :plat)
+            ORDER BY j.finished_at DESC NULLS LAST
+            LIMIT 1
+            """
+        ),
+        {"eid": entry_id, "plat": platform},
+    )
+    url = hit.scalar()
+    return str(url or "")
+
+
+async def upsert_channel_metrics(
+    db: AsyncSession,
+    *,
+    rows: list[dict[str, Any]],
+    source: str = "manual",
+    site_id: int | None = None,
+) -> dict[str, Any]:
+    """写入外部平台效果。按 (站点, 平台, 条目, 日期) 覆盖，重复导入不会翻倍。"""
+    if source not in _SOURCE_VALUES:
+        raise ValueError("source 只能是 manual / import / api")
+    sid = site_id or current_site_id() or 1
+    imported = 0
+    unresolved: list[str] = []
+    skipped: list[str] = []
+
+    for r in rows:
+        if not isinstance(r, dict):
+            skipped.append("非对象行")
+            continue
+        platform = normalize_platform(r.get("platform") or r.get("平台") or r.get("channel"))
+        day = _to_date(r.get("stat_date") or r.get("date") or r.get("日期"))
+        if day is None:
+            skipped.append(f"{platform}: 缺少日期或日期无法识别")
+            continue
+
+        entry_id = _num(r.get("entry_id"))
+        title = str(r.get("title") or r.get("标题") or "").strip()
+        if entry_id <= 0:
+            entry_id = await _resolve_entry_id(db, site_id=sid, title=title)
+            if entry_id <= 0 and title:
+                unresolved.append(title[:40])
+
+        url = str(r.get("external_url") or r.get("url") or r.get("链接") or "").strip()
+        if not url:
+            url = await _latest_external_url(db, entry_id=entry_id, platform=platform)
+
+        params = {
+            "sid": sid,
+            "plat": platform,
+            "eid": entry_id,
+            "job": _num(r.get("job_id")) or None,
+            "url": url[:500],
+            "day": day,
+            "src": source,
+        }
+        for field in _METRIC_ALIASES:
+            params[field[:3]] = _pick(r, field)
+
+        await db.execute(
+            text(
+                """
+                INSERT INTO cms_channel_metrics_daily
+                    (site_id, platform, entry_id, job_id, external_url, stat_date,
+                     impressions, views, clicks, likes, comments, shares, saves,
+                     follows, conversions, source, synced_at)
+                VALUES
+                    (:sid, :plat, :eid, :job, :url, :day,
+                     :imp, :vie, :cli, :lik, :com, :sha, :sav, :fol, :con, :src, NOW())
+                ON CONFLICT (site_id, platform, entry_id, stat_date) DO UPDATE SET
+                    job_id = COALESCE(EXCLUDED.job_id, cms_channel_metrics_daily.job_id),
+                    external_url = CASE
+                        WHEN EXCLUDED.external_url <> '' THEN EXCLUDED.external_url
+                        ELSE cms_channel_metrics_daily.external_url END,
+                    impressions = EXCLUDED.impressions,
+                    views = EXCLUDED.views,
+                    clicks = EXCLUDED.clicks,
+                    likes = EXCLUDED.likes,
+                    comments = EXCLUDED.comments,
+                    shares = EXCLUDED.shares,
+                    saves = EXCLUDED.saves,
+                    follows = EXCLUDED.follows,
+                    conversions = EXCLUDED.conversions,
+                    source = EXCLUDED.source,
+                    synced_at = NOW()
+                """
+            ),
+            params,
+        )
+        imported += 1
+
+    await db.commit()
+    return {
+        "imported": imported,
+        "unresolved": unresolved[:10],
+        "unresolved_count": len(unresolved),
+        "skipped": skipped[:10],
+        "source": source,
+    }
+
+
+def _rate(numerator: int, denominator: int, *, fallback: int = 0) -> float:
+    base = denominator or fallback
+    if not base:
+        return 0.0
+    return round(numerator / base * 100, 2)
+
+
+async def channel_metrics_overview(
+    db: AsyncSession,
+    *,
+    site_id: int,
+    days: int = 30,
+    limit: int = 50,
+) -> dict[str, Any]:
+    """外部平台效果总览：平台卡片 + 内容排行，一次给全。"""
+    since = biz_today() - timedelta(days=max(1, days) - 1)
+    params = {"sid": site_id, "since": since}
+
+    platform_rows = await db.execute(
+        text(
+            """
+            SELECT platform,
+                   COUNT(DISTINCT entry_id) FILTER (WHERE entry_id > 0) AS posts,
+                   COALESCE(SUM(impressions), 0) AS impressions,
+                   COALESCE(SUM(views), 0) AS views,
+                   COALESCE(SUM(clicks), 0) AS clicks,
+                   COALESCE(SUM(likes), 0) AS likes,
+                   COALESCE(SUM(comments), 0) AS comments,
+                   COALESCE(SUM(shares), 0) AS shares,
+                   COALESCE(SUM(saves), 0) AS saves,
+                   COALESCE(SUM(follows), 0) AS follows,
+                   COALESCE(SUM(conversions), 0) AS conversions
+            FROM cms_channel_metrics_daily
+            WHERE site_id = :sid AND stat_date >= :since
+            GROUP BY platform
+            ORDER BY SUM(impressions) DESC, SUM(views) DESC
+            """
+        ),
+        params,
+    )
+
+    platforms: list[dict[str, Any]] = []
+    totals = {
+        "impressions": 0,
+        "views": 0,
+        "clicks": 0,
+        "engagement": 0,
+        "follows": 0,
+        "conversions": 0,
+        "posts": 0,
+    }
+    for row in platform_rows.mappings():
+        engagement = (
+            int(row["likes"]) + int(row["comments"]) + int(row["shares"]) + int(row["saves"])
+        )
+        impressions = int(row["impressions"])
+        views = int(row["views"])
+        platforms.append(
+            {
+                "platform": row["platform"],
+                "label": PLATFORM_LABELS.get(row["platform"], row["platform"]),
+                "posts": int(row["posts"]),
+                "impressions": impressions,
+                "views": views,
+                "clicks": int(row["clicks"]),
+                "engagement": engagement,
+                "likes": int(row["likes"]),
+                "comments": int(row["comments"]),
+                "shares": int(row["shares"]),
+                "saves": int(row["saves"]),
+                "follows": int(row["follows"]),
+                "conversions": int(row["conversions"]),
+                "engagement_rate": _rate(engagement, impressions, fallback=views),
+            }
+        )
+        totals["impressions"] += impressions
+        totals["views"] += views
+        totals["clicks"] += int(row["clicks"])
+        totals["engagement"] += engagement
+        totals["follows"] += int(row["follows"])
+        totals["conversions"] += int(row["conversions"])
+        totals["posts"] += int(row["posts"])
+    totals["engagement_rate"] = _rate(
+        totals["engagement"], totals["impressions"], fallback=totals["views"]
+    )
+
+    entry_rows = await db.execute(
+        text(
+            """
+            SELECT m.entry_id,
+                   COALESCE(e.title, '') AS title,
+                   COALESCE(e.slug, '') AS slug,
+                   m.platform,
+                   MAX(NULLIF(m.external_url, '')) AS external_url,
+                   MAX(m.stat_date) AS last_date,
+                   COALESCE(SUM(m.impressions), 0) AS impressions,
+                   COALESCE(SUM(m.views), 0) AS views,
+                   COALESCE(SUM(m.clicks), 0) AS clicks,
+                   COALESCE(SUM(m.likes), 0) AS likes,
+                   COALESCE(SUM(m.comments), 0) AS comments,
+                   COALESCE(SUM(m.shares), 0) AS shares,
+                   COALESCE(SUM(m.saves), 0) AS saves,
+                   COALESCE(SUM(m.follows), 0) AS follows,
+                   COALESCE(SUM(m.conversions), 0) AS conversions
+            FROM cms_channel_metrics_daily m
+            LEFT JOIN cms_entries e
+                   ON e.id = m.entry_id AND e.deleted_at IS NULL
+            WHERE m.site_id = :sid AND m.stat_date >= :since
+            GROUP BY m.entry_id, e.title, e.slug, m.platform
+            HAVING SUM(m.impressions + m.views + m.likes + m.comments) > 0
+            ORDER BY SUM(m.impressions) DESC, SUM(m.views) DESC
+            LIMIT :lim
+            """
+        ),
+        {**params, "lim": max(1, min(limit, 200))},
+    )
+
+    entries: list[dict[str, Any]] = []
+    for row in entry_rows.mappings():
+        engagement = (
+            int(row["likes"]) + int(row["comments"]) + int(row["shares"]) + int(row["saves"])
+        )
+        entries.append(
+            {
+                "entry_id": int(row["entry_id"]),
+                "title": row["title"] or ("账号整体数据" if int(row["entry_id"]) == 0 else "（内容已删除）"),
+                "slug": row["slug"],
+                "platform": row["platform"],
+                "platform_label": PLATFORM_LABELS.get(row["platform"], row["platform"]),
+                "external_url": row["external_url"] or "",
+                "last_date": row["last_date"].isoformat() if row["last_date"] else "",
+                "impressions": int(row["impressions"]),
+                "views": int(row["views"]),
+                "clicks": int(row["clicks"]),
+                "engagement": engagement,
+                "follows": int(row["follows"]),
+                "conversions": int(row["conversions"]),
+                "engagement_rate": _rate(
+                    engagement, int(row["impressions"]), fallback=int(row["views"])
+                ),
+            }
+        )
+
+    return {
+        "days": days,
+        "since": since.isoformat(),
+        "has_data": bool(platforms),
+        "totals": totals,
+        "platforms": platforms,
+        "entries": entries,
+        "platform_options": [
+            {"key": k, "label": v} for k, v in PLATFORM_LABELS.items() if k != "other"
+        ],
+        "hint": (
+            "平台没有统一 API，最省事的方式是从各平台后台复制那张数据表，"
+            "粘到「补录数据」里 —— 中文表头、1.2万 这种写法都能直接识别。"
+        ),
+    }
+
+
+async def entry_detail(
+    db: AsyncSession, *, site_id: int, entry_id: int, days: int = 30
+) -> dict[str, Any] | None:
+    """单篇效果明细下钻。
+
+    站点归属校验在第一步做：条目不属于当前站点或已删除时返回 ``None``，
+    由路由层转 404，避免把其他站点的内容暴露出去。
+
+    口径与总览/排行保持一致：
+    - 站内 PV/UV 来自 ``cms_entry_stats_daily``（source='self'，自建埋点聚合）
+    - 来源渠道来自 ``cms_track_events`` 的 utm_source（原始事件，保留 90 天）
+    - 外部平台来自 ``cms_channel_metrics_daily``（平台后台回填）
+
+    两套口径数字不相加，响应里分开返回。
+    """
+    today = biz_today()
+    start = today - timedelta(days=max(1, days) - 1)
+
+    entry = (
+        await db.execute(
+            text(
+                """
+                SELECT id, title, slug, published_at, ai_origin, status
+                  FROM cms_entries
+                 WHERE id = :entry_id AND site_id = :site_id AND deleted_at IS NULL
+                """
+            ),
+            {"entry_id": entry_id, "site_id": site_id},
+        )
+    ).mappings().first()
+    if entry is None:
+        return None
+
+    summary_row = (
+        await db.execute(
+            text(
+                """
+                SELECT COALESCE(SUM(pv), 0)::int                       AS pv,
+                       COALESCE(SUM(uv), 0)::int                       AS uv,
+                       COALESCE(ROUND(AVG(avg_duration_ms)), 0)::int    AS dur,
+                       COALESCE(ROUND(AVG(avg_scroll_pct)), 0)::int     AS scr,
+                       COALESCE(SUM(bounce_count), 0)::int             AS bounce,
+                       COALESCE(SUM(conversion_count), 0)::int         AS conv
+                  FROM cms_entry_stats_daily
+                 WHERE entry_id = :entry_id AND site_id = :site_id
+                   AND source = 'self'
+                   AND stat_date BETWEEN :start AND :end
+                """
+            ),
+            {"entry_id": entry_id, "site_id": site_id, "start": start, "end": today},
+        )
+    ).mappings().one()
+
+    pv = int(summary_row["pv"])
+    uv = int(summary_row["uv"])
+    dur = int(summary_row["dur"])
+    scr = int(summary_row["scr"])
+    bounce = int(summary_row["bounce"])
+    conv = int(summary_row["conv"])
+    score, reason = quality_score(pv, dur, scr, conv)
+
+    trend_rows = (
+        await db.execute(
+            text(
+                """
+                SELECT stat_date,
+                       SUM(pv)::int              AS pv,
+                       SUM(uv)::int              AS uv,
+                       SUM(conversion_count)::int AS conv
+                  FROM cms_entry_stats_daily
+                 WHERE entry_id = :entry_id AND site_id = :site_id
+                   AND source = 'self'
+                   AND stat_date BETWEEN :start AND :end
+                 GROUP BY stat_date
+                 ORDER BY stat_date
+                """
+            ),
+            {"entry_id": entry_id, "site_id": site_id, "start": start, "end": today},
+        )
+    ).all()
+    trend = [
+        {
+            "date": r[0].isoformat(),
+            "pv": int(r[1] or 0),
+            "uv": int(r[2] or 0),
+            "conversions": int(r[3] or 0),
+        }
+        for r in trend_rows
+    ]
+
+    source_rows = (
+        await db.execute(
+            text(
+                """
+                SELECT COALESCE(NULLIF(utm_source, ''), '(直接访问)')   AS src,
+                       COUNT(*) FILTER (WHERE event_type = 'pv')::int   AS pv,
+                       COUNT(DISTINCT visitor_id)::int                  AS uv,
+                       COUNT(*) FILTER (WHERE event_type = 'conversion')::int AS conv
+                  FROM cms_track_events
+                 WHERE entry_id = :entry_id AND site_id = :site_id
+                   AND stat_date BETWEEN :start AND :end
+                 GROUP BY 1
+                 ORDER BY pv DESC
+                """
+            ),
+            {"entry_id": entry_id, "site_id": site_id, "start": start, "end": today},
+        )
+    ).all()
+    sources = [
+        {
+            "source": r[0],
+            "pv": int(r[1] or 0),
+            "uv": int(r[2] or 0),
+            "conversions": int(r[3] or 0),
+        }
+        for r in source_rows
+    ]
+
+    channel_rows = (
+        await db.execute(
+            text(
+                """
+                SELECT platform,
+                       COALESCE(SUM(impressions), 0) AS impressions,
+                       COALESCE(SUM(views), 0)       AS views,
+                       COALESCE(SUM(clicks), 0)      AS clicks,
+                       COALESCE(SUM(likes), 0)       AS likes,
+                       COALESCE(SUM(comments), 0)     AS comments,
+                       COALESCE(SUM(shares), 0)       AS shares,
+                       COALESCE(SUM(saves), 0)       AS saves,
+                       COALESCE(SUM(follows), 0)      AS follows,
+                       COALESCE(SUM(conversions), 0)   AS conversions,
+                       MAX(NULLIF(external_url, ''))  AS external_url,
+                       MAX(stat_date)                  AS last_date
+                  FROM cms_channel_metrics_daily
+                 WHERE entry_id = :entry_id AND site_id = :site_id
+                   AND stat_date >= :start
+                 GROUP BY platform
+                 ORDER BY SUM(impressions) DESC, SUM(views) DESC
+                """
+            ),
+            {"entry_id": entry_id, "site_id": site_id, "start": start},
+        )
+    ).all()
+    channels: list[dict[str, Any]] = []
+    for r in channel_rows:
+        engagement = int(r[4]) + int(r[5]) + int(r[6]) + int(r[7])
+        channels.append(
+            {
+                "platform": r[0],
+                "label": PLATFORM_LABELS.get(r[0], r[0]),
+                "impressions": int(r[1]),
+                "views": int(r[2]),
+                "clicks": int(r[3]),
+                "engagement": engagement,
+                "likes": int(r[4]),
+                "comments": int(r[5]),
+                "shares": int(r[6]),
+                "saves": int(r[7]),
+                "follows": int(r[8]),
+                "conversions": int(r[9]),
+                "engagement_rate": _rate(engagement, int(r[1]), fallback=int(r[2])),
+                "external_url": r[10] or "",
+                "last_date": r[11].isoformat() if r[11] else "",
+            }
+        )
+
+    return {
+        "entry": {
+            "entry_id": int(entry["id"]),
+            "title": entry["title"],
+            "slug": entry["slug"],
+            "published_at": entry["published_at"].isoformat()
+            if entry["published_at"]
+            else None,
+            "ai_origin": entry["ai_origin"],
+            "status": entry["status"],
+        },
+        "summary": {
+            "pv": pv,
+            "uv": uv,
+            "avg_duration_ms": dur,
+            "avg_scroll_pct": scr,
+            "bounce_count": bounce,
+            "bounce_rate": round(bounce / pv * 100, 1) if pv else 0.0,
+            "conversions": conv,
+            "score": score,
+            "reason": reason,
+        },
+        "trend": trend,
+        "sources": sources,
+        "channels": channels,
+        "days": days,
+    }

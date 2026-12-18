@@ -41,6 +41,7 @@ contextvar 为 None 时不加条件 —— 脚本、CLI、定时任务、数据�
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -52,6 +53,9 @@ import structlog
 from fastapi import HTTPException, Request
 from sqlalchemy import event, select
 from sqlalchemy.orm import Session, with_loader_criteria
+
+from cenkor_admin.core.config import get_settings
+from cenkor_admin.core.redact import redact_text
 
 log = structlog.get_logger(__name__)
 
@@ -320,19 +324,26 @@ class _SiteCache:
             async with AsyncSessionLocal() as db:
                 rows = (
                     await db.execute(
-                        select(Site.id, Site.domain, Site.status)
+                        select(
+                            Site.id, Site.domain, Site.status, Site.allowed_hosts
+                        )
                         .where(Site.status == "active")
                         .order_by(Site.sort, Site.id)
                     )
                 ).all()
         except Exception as exc:
             # 查不到就沿用上次结果，别让中间件把整个后台拖挂
-            log.warning("cms.site.cache_load_failed", error=str(exc))
+            log.warning("cms.site.cache_load_failed", error=redact_text(str(exc)))
             return self
 
-        self.hosts = {
-            r.domain.lower().strip(): r.id for r in rows if r.domain and r.domain.strip()
-        }
+        hosts: dict[str, int] = {}
+        for r in rows:
+            for h in _normalize_host(r.domain):
+                hosts.setdefault(h, r.id)
+            for alias in (r.allowed_hosts or []):
+                for h in _normalize_host(alias):
+                    hosts.setdefault(h, r.id)
+        self.hosts = hosts
         self.ids = {r.id for r in rows}
         # 默认站 = sort 最小、id 最小的活跃站点
         self.default = rows[0].id if rows else None
@@ -353,12 +364,66 @@ def _parse_explicit(raw: str | None) -> int | None:
         return None
 
 
+def _normalize_host(raw: str | None) -> list[str]:
+    """规范化主机：去协议 / 端口 / 尾斜杠 / 空白，小写；逗号分隔取多个，去重。"""
+    if not raw:
+        return []
+    out: list[str] = []
+    for part in str(raw).split(","):
+        h = part.strip().lower()
+        h = re.sub(r"^https?://", "", h).rstrip("/")
+        if h.startswith("["):  # IPv6 字面量，不拆端口
+            pass
+        elif ":" in h:
+            h = h.rsplit(":", 1)[0]
+        if h and h not in out:
+            out.append(h)
+    return out
+
+
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
+# 这些语境不走「站点前台域名」校验：后台 / 鉴权 / 健康检查 / 静态资源 / 文档
+_EXEMPT_PATH_PREFIXES = (
+    "/api/health",
+    "/api/docs",
+    "/api/redoc",
+    "/api/openapi.json",
+    "/.app-assets",
+    "/static",
+    "/api/v1/cms",
+    "/api/v1/auth",
+)
+
+
+def _is_exempt_host(host: str, path: str, explicit: int | None) -> bool:
+    """白名单豁免：显式指定站点、本地/内网、配置放行主机、后台与鉴权路径。"""
+    if explicit is not None:
+        return True
+    if not host:
+        return True
+    if host in _LOCAL_HOSTS:
+        return True
+    if (
+        host.startswith("10.")
+        or host.startswith("192.168.")
+        or re.match(r"^172\.(1[6-9]|2\d|3[01])\.", host)
+    ):
+        return True
+    if host in get_settings().cms_host_allowed_list:
+        return True
+    return any(path.startswith(p) for p in _EXEMPT_PATH_PREFIXES)
+
+
 async def site_scope_middleware(request: Request, call_next: Any) -> Any:
     """把当前站点写进 contextvar，供 ORM 事件与端点读取。
 
     优先级：X-Site-Id 头 > ?site_id= > 请求域名 > 默认站点。
     显式指定必须是活跃站点，非法值直接忽略（不报错，回落到默认），
     因为中间件报错等于整站 500，代价远大于「切站没生效」。
+
+    P0-5 Host 白名单：``CMS_HOST_CHECK_ENABLED`` 开启后，非豁免主机若未命中
+    任何站点 domain / allowed_hosts，直接拒绝（421）。默认关闭，保持现网
+    回落默认站的行为。
     """
     cache = await _cache.load()
 
@@ -371,13 +436,21 @@ async def site_scope_middleware(request: Request, call_next: Any) -> Any:
     if explicit is not None and explicit in cache.ids:
         sid, source = explicit, "explicit"
 
-    if sid is None:
-        host = (request.headers.get("host") or "").split(":")[0].strip().lower()
-        if host and host in cache.hosts:
-            sid, source = cache.hosts[host], "host"
+    host = (request.headers.get("host") or "").split(":")[0].strip().lower()
+    if sid is None and host and host in cache.hosts:
+        sid, source = cache.hosts[host], "host"
 
     if sid is None and cache.default is not None:
         sid, source = cache.default, "default"
+
+    settings = get_settings()
+    if (
+        settings.CMS_HOST_CHECK_ENABLED
+        and not _is_exempt_host(host, request.url.path, explicit)
+        and host not in cache.hosts
+    ):
+        log.warning("cms.host.rejected", host=host, path=request.url.path)
+        raise HTTPException(status_code=421, detail="该域名未绑定到本站点")
 
     token = _current_site_id.set(sid)
     strict_token = _strict.set(True)

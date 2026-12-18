@@ -26,9 +26,15 @@ from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from cenkor_admin.apps.cms.mcp.tools import call_tool, tool_catalog
+from cenkor_admin.apps.cms.mcp import guides
+from cenkor_admin.apps.cms.mcp.tools import (
+    McpNotFoundError,
+    call_tool_result,
+    tool_catalog,
+)
 from cenkor_admin.apps.cms.models import ContentType
 from cenkor_admin.core.llm import LLMNotConfiguredError
+from cenkor_admin.core.redact import redact_text, summarize_params
 
 SERVER_NAME = "mosaic-cms"
 SERVER_VERSION = "1.0.0"
@@ -43,6 +49,10 @@ ERR_INVALID_REQUEST = -32600
 ERR_METHOD_NOT_FOUND = -32601
 ERR_INVALID_PARAMS = -32602
 ERR_INTERNAL = -32603
+
+# 服务端自定义错误码（-32000 ~ -32099 为 JSON-RPC 预留段）
+ERR_PERMISSION = -32001  # 权限不足 / 写操作被禁用
+ERR_NOT_FOUND = -32004  # 资源不存在（对齐 REST 404）
 
 
 class McpProtocolError(Exception):
@@ -62,6 +72,15 @@ def _err(msg_id: Any, code: int, message: str, data: Any = None) -> dict[str, An
     if data is not None:
         error["data"] = data
     return {"jsonrpc": "2.0", "id": msg_id, "error": error}
+
+
+def _tool_error(code: int, message: str) -> dict[str, Any]:
+    """tools/call 业务错误：保留 isError 兼容老客户端，同时回带稳定错误码。"""
+    return {
+        "content": [{"type": "text", "text": message}],
+        "structuredContent": {"code": code, "message": message},
+        "isError": True,
+    }
 
 
 class McpServer:
@@ -102,13 +121,16 @@ class McpServer:
             # AI 未配置不该让 Agent 看到 500，给出可读提示
             return _err(msg_id, ERR_INTERNAL, f"AI 未配置：{exc}")
         except PermissionError as exc:
-            return _err(msg_id, ERR_INVALID_REQUEST, str(exc))
+            return _err(msg_id, ERR_PERMISSION, str(exc))
+        except McpNotFoundError as exc:
+            return _err(msg_id, ERR_NOT_FOUND, str(exc))
         except ValueError as exc:
             return _err(msg_id, ERR_INVALID_PARAMS, str(exc))
         except Exception as exc:
-            logger.error("mcp.dispatch_failed", method=method, error=str(exc))
-            logger.debug("mcp.traceback", tb=traceback.format_exc())
-            return _err(msg_id, ERR_INTERNAL, f"内部错误：{exc}")
+            logger.error("mcp.dispatch_failed", method=method, error=redact_text(str(exc)))
+            logger.debug("mcp.traceback", tb=redact_text(traceback.format_exc()))
+            # 异常细节只进日志，回给客户端的是固定文案，避免内部信息外泄
+            return _err(msg_id, ERR_INTERNAL, "内部错误：服务暂时不可用")
 
     async def _dispatch(self, method: str, params: dict[str, Any]) -> Any:
         if method == "initialize":
@@ -155,23 +177,40 @@ class McpServer:
 
         async with self._session_factory() as session:
             try:
-                text = await call_tool(session, str(name), arguments)
+                result, text = await call_tool_result(session, str(name), arguments)
                 await session.commit()
-                return {"content": [{"type": "text", "text": text}], "isError": False}
-            except (ValueError, PermissionError, LLMNotConfiguredError) as exc:
+                # 只记工具名与参数摘要，不整包 dump arguments（避免凭据/长文进日志）
+                logger.info("mcp.tool_called", tool=name, params=summarize_params(arguments))
+                # structuredContent 需要可 JSON 序列化；用 default=str 清洗一次 datetime 等对象
+                try:
+                    structured = json.loads(json.dumps(result, default=str))
+                except (TypeError, ValueError):
+                    structured = None
+                return {
+                    "content": [{"type": "text", "text": text}],
+                    "structuredContent": structured,
+                    "isError": False,
+                }
+            except McpNotFoundError as exc:
                 await session.rollback()
-                # 业务错误以 isError=true 返回，让模型自己决定怎么补救
-                return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
+                return _tool_error(ERR_NOT_FOUND, str(exc))
+            except PermissionError as exc:
+                await session.rollback()
+                return _tool_error(ERR_PERMISSION, str(exc))
+            except ValueError as exc:
+                await session.rollback()
+                return _tool_error(ERR_INVALID_PARAMS, str(exc))
+            except LLMNotConfiguredError as exc:
+                await session.rollback()
+                return _tool_error(ERR_INTERNAL, f"AI 未配置：{exc}")
             except Exception as exc:
                 await session.rollback()
-                logger.error("mcp.tool_failed", tool=name, error=str(exc))
-                return {
-                    "content": [{"type": "text", "text": f"工具执行失败：{exc}"}],
-                    "isError": True,
-                }
+                logger.error("mcp.tool_failed", tool=name, error=redact_text(str(exc)))
+                # 异常细节只进日志，回给客户端固定文案，避免内部信息外泄
+                return _tool_error(ERR_INTERNAL, "工具执行失败：服务暂时不可用")
 
     async def _resources_list(self) -> dict[str, Any]:
-        """把每个内容类型暴露成一个 resource，Agent 可以像读文件一样浏览 schema。"""
+        """内容模型资源 + 分主题 Guide 目录。Guide 条目只给目录与用途，不下发正文。"""
         async with self._session_factory() as session:
             rows = (
                 (await session.execute(select(ContentType).order_by(ContentType.key)))
@@ -179,27 +218,33 @@ class McpServer:
                 .all()
             )
 
-        return {
-            "resources": [
-                {
-                    "uri": f"cms://content-types/{ct.key}",
-                    "name": f"内容类型：{ct.name}",
-                    "description": ct.description or f"{ct.name} 的字段定义",
-                    "mimeType": "application/json",
-                }
-                for ct in rows
-            ]
-        }
+        cms_resources = [
+            {
+                "uri": f"cms://content-types/{ct.key}",
+                "name": f"内容类型：{ct.name}",
+                "description": ct.description or f"{ct.name} 的字段定义",
+                "mimeType": "application/json",
+            }
+            for ct in rows
+        ]
+        return {"resources": cms_resources + guides.list_guides()}
 
     async def _resources_read(self, params: dict[str, Any]) -> dict[str, Any]:
         uri = str(params.get("uri") or "")
+
+        if uri.startswith(guides.GUIDE_PREFIX):
+            try:
+                return {"contents": [guides.read_guide(uri)]}
+            except KeyError:
+                raise McpProtocolError(ERR_INVALID_PARAMS, f"不支持的指南 URI：{uri}")
+
         prefix = "cms://content-types/"
         if not uri.startswith(prefix):
             raise McpProtocolError(ERR_INVALID_PARAMS, f"不支持的资源 URI：{uri}")
 
         key = uri[len(prefix) :].strip("/")
         async with self._session_factory() as session:
-            text = await call_tool(session, "cms_describe_content_type", {"key": key})
+            _, text = await call_tool_result(session, "cms_describe_content_type", {"key": key})
 
         return {"contents": [{"uri": uri, "mimeType": "application/json", "text": text}]}
 

@@ -149,6 +149,41 @@ def _abs_url(base: str, url: str | None) -> str | None:
     return f"{base}/{s.lstrip('/')}"
 
 
+def _geo_faq_rows(geo: dict | None) -> list[tuple[str, str]]:
+    """归一化 ``seo.geo.faq`` 为 (问, 答) 列表。
+
+    AI 生成的结构不总是干净的：可能给 dict、可能缺字段。这里只认同时有问
+    有答的项，宁少不多 —— 半截问答写进 JSON-LD 会被答案引擎当成坏数据整条
+    忽略，反而白丢了本该生效的结构化信息。
+    """
+    if not isinstance(geo, dict):
+        return []
+    raw = geo.get("faq")
+    if not isinstance(raw, list):
+        return []
+    rows: list[tuple[str, str]] = []
+    for it in raw[:8]:
+        if not isinstance(it, dict):
+            continue
+        q = str(it.get("q") or it.get("question") or "").strip()
+        a = str(it.get("a") or it.get("answer") or "").strip()
+        if q and a:
+            rows.append((q[:200], a[:1200]))
+    return rows
+
+
+def _geo_faq_schema(geo: dict | None) -> list[dict[str, Any]]:
+    """把 (问, 答) 转成 schema.org Question 数组。"""
+    return [
+        {
+            "@type": "Question",
+            "name": q,
+            "acceptedAnswer": {"@type": "Answer", "text": a},
+        }
+        for q, a in _geo_faq_rows(geo)
+    ]
+
+
 def _build_json_ld(item: dict, *, url: str | None = None, kind: str = "article") -> dict[str, Any]:
     """GEO P1-5：从内容/SEO 字段推导 schema.org JSON-LD。
 
@@ -223,7 +258,41 @@ def _build_json_ld(item: dict, *, url: str | None = None, kind: str = "article")
             "contentUrl": video_src,
             "thumbnailUrl": image if isinstance(image, str) else (image[0] if image else None),
         }
+    # GEO：答案引擎要的是「一句话答案 + 问答对」，不是关键词堆砌。
+    # 数据来自 seo.geo（AI 生成、人工确认后写入）；没有就整段省略，
+    # 公开输出对未启用 GEO 的站点保持逐字节不变。
+    geo = seo.get("geo") if isinstance(seo.get("geo"), dict) else {}
+    geo_answer = str(geo.get("answer") or "").strip()
+    if geo_answer:
+        ld["abstract"] = geo_answer[:500]
+    faq_schema = _geo_faq_schema(geo)
+    if faq_schema:
+        ld["mainEntity"] = faq_schema
     return ld
+
+
+def _render_geo_faq(rows: list[tuple[str, str]]) -> str:
+    """把 GEO 问答对渲染成页面上真实可见的区块。
+
+    不能只把问答塞进 JSON-LD：结构化数据必须对应页面上可见的内容，否则搜索
+    引擎与答案引擎都会判定为无效标记，白做。样式写内联而不挂主题 CSS ——
+    主题是 DB 可覆盖的，换主题就丢样式等于让这块悄悄失效。
+    """
+    from html import escape
+
+    items = "".join(
+        f'<div class="geo-faq-item" style="margin:0 0 18px">'
+        f'<h3 style="margin:0 0 6px;font-size:16px;line-height:1.5">{escape(q)}</h3>'
+        f'<p style="margin:0;font-size:15px;line-height:1.75">{escape(a)}</p>'
+        f"</div>"
+        for q, a in rows
+    )
+    return (
+        '<section class="geo-faq" style="margin:40px 0 8px;padding-top:20px;'
+        'border-top:1px solid rgba(16,185,129,.35)">'
+        '<h2 style="margin:0 0 16px;font-size:18px">常见问题</h2>'
+        f"{items}</section>"
+    )
 
 
 # ============================================================
@@ -659,7 +728,7 @@ async def get_public_entry_detail(
         item["og"] = _build_og(item)
         item["json_ld"] = _build_json_ld(
             item,
-            url=f"{base}{await _page_path(db, 'article', entry.slug)}" if entry.slug else None,
+            url=f"{base}{await _page_path(db, 'article', entry.slug, entry_id=entry.id, site_id=entry.site_id)}" if entry.slug else None,
             kind="article",
         )
         return item
@@ -1112,6 +1181,11 @@ async def _render_page_html(
 
     body_html = _body_html(content)
     body_html, toc = build_toc(body_html)
+    # GEO：答案引擎读正文，不读 JSON-LD。问答对必须在页面上可见，
+    # 否则结构化数据与可见内容不一致，会被判为无效标记。
+    geo_faq_rows = _geo_faq_rows((item.get("seo") or {}).get("geo"))
+    if geo_faq_rows:
+        body_html += _render_geo_faq(geo_faq_rows)
 
     raw_title = str(item.get("title") or item.get("name") or "")
     desc = _page_description(item) or site_desc or ""
@@ -1496,6 +1570,7 @@ async def _page_path(
     site_id: int = 1,
     catdir: str | None = None,
     category_id: int | None = None,
+    entry_id: int | None = None,
     published: datetime | None = None,
     url_path: str | None = None,
 ) -> str:
@@ -1515,6 +1590,7 @@ async def _page_path(
         rules,
         kind,
         slug=slug,
+        entry_id=entry_id,
         catdir=catdir,
         category_id=category_id,
         published=published,
@@ -1676,6 +1752,9 @@ async def _entry_cards(
     if not entries:
         return []
     keys = type_keys if type_keys is not None else await _type_key_map(db)
+    # 多站点：规则按站点隔离，卡片链接必须用条目自己的 site_id 算，
+    # 否则 man.cenkor.site 的栏目卡片会按站点 1 的默认规则生成 /news/... 旧地址。
+    card_site_id = getattr(entries[0], "site_id", None) or 1
     ids = [e.id for e in entries]
 
     cat_ids = {e.category_id for e in entries if e.category_id}
@@ -1701,8 +1780,8 @@ async def _entry_cards(
         tag_map.setdefault(cid, []).append(name)
 
     # 栏目目录链：规则用到 {catdir} 时卡片链接才拼得对。一次查完，几十条而已。
-    chains = await url_resolver.category_chains(db)
-    rules = await url_resolver.load_rules(db)
+    chains = await url_resolver.category_chains(db, card_site_id)
+    rules = await url_resolver.load_rules(db, card_site_id)
 
     out: list[dict[str, Any]] = []
     for e in entries:
@@ -1718,7 +1797,7 @@ async def _entry_cards(
                 "title": e.title,
                 "excerpt": _entry_excerpt(content, seo),
                 "cover": content.get("cover_image") or seo.get("og_image"),
-                "url": f"{base}{await _page_path(db, ct_key, e.slug, catdir=chains.get(e.category_id) if e.category_id else None, category_id=e.category_id, published=e.published_at, url_path=e.url_path)}",
+                "url": f"{base}{await _page_path(db, ct_key, e.slug, catdir=chains.get(e.category_id) if e.category_id else None, category_id=e.category_id, published=e.published_at, url_path=e.url_path, entry_id=e.id, site_id=card_site_id)}",
                 "published_at": e.published_at.isoformat() if e.published_at else None,
                 "updated_at": e.updated_at.isoformat() if e.updated_at else None,
                 "view_count": e.view_count or 0,
@@ -2360,7 +2439,10 @@ async def kind_paged(
     是这个项目已经踩过一次的坑，宁可显式 404。
     """
     if kind not in _LIST_META:
-        return await _html_404(request, db)
+        # 自定义栏目基路径（如 /mes-selection/）也会被这条泛型路由吃掉：
+        # /mes-selection/page/2/ 的 kind 不是已知列表类型，但它是栏目分页。
+        # 交回兜底解析器按栏目规则反解，而不是直接 404。
+        return await resolve_custom_path(request, f"{kind}/page/{n}/", db)
     try:
         page_no = int(str(n).strip())
     except (TypeError, ValueError):
@@ -2450,13 +2532,15 @@ async def _serve_public_page(
         item = ab_service.apply(item, ab_test, ab_variant)
     # 栏目链一次算好，canonical 和落盘路径共用：两处各算一次的话，
     # 规则一变就可能出现「页面 canonical 是 A、静态文件在 B」的对不上。
-    catdir = await url_resolver.category_chain(db, item.get("category_id"))
+    catdir = await url_resolver.category_chain(db, item.get("category_id"), _sid)
     page_path = await _page_path(
         db,
         item.get("content_type") or kind,
         slug,
+        site_id=_sid,
         catdir=catdir,
         category_id=item.get("category_id"),
+        entry_id=item.get("id"),
         published=item.get("published_at"),
         url_path=item.get("url_path"),
     )
@@ -2751,15 +2835,21 @@ async def sitemap_xml(request: Request, db: AsyncSession = Depends(get_db)):
     type_keys = await _type_key_map(db)
     # 栏目目录链一次查完：规则里用到 {catdir} 时，sitemap 也必须生成同一种地址，
     # 否则用户一改规则，站点页面全对、sitemap 里全是 404。
-    chains = await url_resolver.category_chains(db)
+    chains_by_site: dict[int, dict[int, str]] = {}
     for e in entries:
+        site_chains = chains_by_site.get(e.site_id)
+        if site_chains is None:
+            site_chains = await url_resolver.category_chains(db, e.site_id)
+            chains_by_site[e.site_id] = site_chains
         ct_key = type_keys.get(e.content_type_id) or "article"
         path = await _page_path(
             db,
             ct_key,
             e.slug,
-            catdir=chains.get(e.category_id) if e.category_id else None,
+            catdir=site_chains.get(e.category_id) if e.category_id else None,
             category_id=e.category_id,
+            entry_id=e.id,
+            site_id=e.site_id,
             published=e.published_at,
             url_path=e.url_path,
         )
@@ -2870,7 +2960,7 @@ async def llms_txt(request: Request, db: AsyncSession = Depends(get_db)):
         .scalars()
         .all()
     )
-    chains = await url_resolver.category_chains(db)
+    chains = await url_resolver.category_chains(db, resolved_site_id)
     for ct in cts:
         rows_q = (
             (
@@ -2902,6 +2992,8 @@ async def llms_txt(request: Request, db: AsyncSession = Depends(get_db)):
                         e.slug,
                         catdir=chains.get(e.category_id) if e.category_id else None,
                         category_id=e.category_id,
+                        entry_id=e.id,
+                        site_id=e.site_id,
                         published=e.published_at,
                         url_path=e.url_path,
                     ),
@@ -3451,26 +3543,43 @@ async def _resolve_by_match(
         return await _serve_list_page(request, db, kind=list_kind, page=page)
 
     if match.kind == "category":
+        # 栏目规则有三种写法：{slug}、{catdir}、{id}。
+        # {id} 是后台「本栏目地址规则」最常见的写法（如 c/{id}/），
+        # 早期这里只认 slug，导致 /c/53/ 这类地址命中规则后仍被判 404。
         slug = match.get("slug") or (match.get("catdir") or "").rsplit("/", 1)[-1]
-        if not slug:
+        raw_id = match.get("id")
+        cat_id = int(raw_id) if raw_id and str(raw_id).isdigit() else None
+        if not slug and cat_id is None:
             return None
+        conds = [
+            models.Category.site_id == site_id,
+            models.Category.deleted_at.is_(None),
+        ]
+        if cat_id is not None:
+            conds.append(models.Category.id == cat_id)
+        else:
+            conds.append(models.Category.slug == slug)
         row = (
             await db.execute(
-                select(models.Category.id).where(
-                    models.Category.site_id == site_id,
-                    models.Category.slug == slug,
-                    models.Category.deleted_at.is_(None),
-                )
+                select(
+                    models.Category.id,
+                    models.Category.slug,
+                    models.Category.content_type_id,
+                ).where(*conds)
             )
-        ).scalar()
+        ).first()
         # 栏目必须真实存在，{catdir} 只是路径片段，不代表库里有这个目录
         if row is None:
             return None
         owner = _rule_owner(match.rule)
-        if owner is not None and owner != ("category", row):
+        if owner is not None and owner != ("category", row.id):
             # 这条规则配给的是别的栏目 —— 让给下一条规则
             return None
-        return await _serve_list_page(request, db, kind=kind, page=page, category_slug=slug)
+        # 栏目可能挂在 case/news 等类型下，按栏目真实类型取列表模板与过滤条件
+        cat_kind = type_keys.get(row.content_type_id) or kind
+        return await _serve_list_page(
+            request, db, kind=cat_kind, page=page, category_slug=row.slug
+        )
 
     if match.kind == "tag":
         slug = match.get("slug")
@@ -3531,6 +3640,7 @@ async def _resolve_by_match(
         site_id=site_id,
         catdir=await url_resolver.category_chain(db, entry.category_id, site_id),
         category_id=entry.category_id,
+        entry_id=entry.id,
         published=entry.published_at,
         url_path=entry.url_path,
     )

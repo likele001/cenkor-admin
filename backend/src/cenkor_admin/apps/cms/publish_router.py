@@ -235,6 +235,8 @@ async def list_jobs(
                 "external_id": j.external_id,
                 "external_url": j.external_url,
                 "error": j.error,
+                "readback_status": j.readback_status,
+                "readback_note": j.readback_note,
                 "created_at": j.created_at.isoformat() if j.created_at else None,
                 "finished_at": j.finished_at.isoformat() if j.finished_at else None,
             }
@@ -257,6 +259,8 @@ async def retry_job(
     job.status = "pending"
     job.attempts = 0
     job.error = None
+    job.readback_status = "pending"
+    job.readback_note = None
     await db.commit()
     result = await cms_publish.run_job(db, job)
     return {
@@ -265,6 +269,8 @@ async def retry_job(
         "error": result.error,
         "external_url": result.external_url,
         "payload": result.payload,
+        "readback_status": job.readback_status,
+        "readback_note": job.readback_note,
     }
 
 

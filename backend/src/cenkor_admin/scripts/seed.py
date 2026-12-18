@@ -106,7 +106,8 @@ DEFAULT_MENUS = [
     ("cms:theme-market", "cms", "模板市场", "store", "/cms/theme-market", 54),
     ("cms:products", "cms", "产品", "package", "/cms/products", 54),
     ("cms:cases", "cms", "案例", "briefcase", "/cms/cases", 55),
-    ("cms:news", "cms", "新闻", "file-text", "/cms/news", 56),
+    # 新闻入口已隐藏（2026-12-16）：统一走通用内容，旧 cms_news 仅保留历史数据。
+    # ("cms:news", "cms", "新闻", "file-text", "/cms/news", 56),
     ("cms:sites", "cms", "站点管理", "globe", "/cms/sites", 57),
     ("cms:site-plans", "cms", "建站方案", "sparkles", "/cms/site-plans", 58),
     ("cms:site", "cms", "站点配置", "settings", "/cms/site", 59),
@@ -182,7 +183,7 @@ DEFAULT_ROLES = [
          "cms:ai:read"],
         ["dashboard", "cms", "cms:ai-settings", "cms:search", "cms:content-types",
          "cms:languages", "cms:categories", "cms:tags", "cms:entries", "cms:templates",
-         "cms:theme-market", "cms:products", "cms:cases", "cms:news",
+         "cms:theme-market", "cms:products", "cms:cases",
          "cms:sites", "cms:site-plans", "cms:site", "cms:media"],
     ),
     (
@@ -191,7 +192,7 @@ DEFAULT_ROLES = [
          "cms:tags:read", "cms:entries:read",
          "cms:product:read", "cms:case:read", "cms:news:read", "cms:site:read"],
         ["dashboard", "cms", "cms:search", "cms:content-types", "cms:categories",
-         "cms:tags", "cms:entries", "cms:products", "cms:cases", "cms:news",
+         "cms:tags", "cms:entries", "cms:products", "cms:cases",
          "cms:sites", "cms:site-plans", "cms:site"],
     ),
 ]

@@ -17,6 +17,7 @@ from cenkor_admin.apps.cms import (
     models,
     permalink,
     schemas,
+    state_machine,
     static_cache,
     url_resolver,
     version_diff,
@@ -1103,9 +1104,17 @@ async def update_entry(
     tag_ids = body.pop("tag_ids", None)
     old_status = obj.status  # [P2C] 判断是否发生了「变成已发布」
     old_slug = obj.slug      # [P2] slug 改了要连旧文件一起清
-    for k in ("title", "slug", "content", "custom_fields", "seo", "category_id", "status", "sort", "is_top", "is_recommended"):
+    new_status = body.get("status")
+    for k in ("title", "slug", "content", "custom_fields", "seo", "category_id", "sort", "is_top", "is_recommended"):
         if k in body:
             setattr(obj, k, body[k])
+    # 状态变更走状态机校验，避免编辑保存绕过审核链路直跳（如 draft → published）。
+    if new_status is not None:
+        if not state_machine.is_valid_state(new_status):
+            raise HTTPException(400, "状态参数错误")
+        if not state_machine.can_transition(obj.status, new_status):
+            raise HTTPException(400, f"状态 {obj.status} 不能改为 {new_status}")
+        obj.status = new_status
     for k in ("published_at", "scheduled_at", "expire_at"):
         if k in body:
             setattr(obj, k, _parse_dt(body[k]))
@@ -1447,24 +1456,42 @@ async def batch_update_entry_status(body: dict, db: AsyncSession = Depends(get_d
     flags = {k: body[k] for k in ("is_top", "is_recommended") if k in body}
     if not isinstance(ids, list) or not ids or (not new_status and not flags):
         raise HTTPException(400, "参数错误")
-    if new_status and new_status not in ("draft", "published", "archived"):
+    if new_status and not state_machine.is_valid_state(new_status):
         raise HTTPException(400, "状态参数错误")
-    values: dict = {}
-    if new_status:
-        values["status"] = new_status
-    for k, v in flags.items():
-        values[k] = bool(v)
-    rows = (await db.execute(
-        select(models.Entry.slug, models.Entry.site_id).where(models.Entry.id.in_(ids))
-    )).all()
-    await db.execute(
-        update(models.Entry).where(models.Entry.id.in_(ids)).values(**values)
-    )
+
+    # 逐条走状态机校验：非法迁移的条目跳过并记入 failed，不回滚整批；
+    # 避免批量直写绕过审核链路（如 draft → published）。
+    updated: list[int] = []
+    failed: list[dict[str, Any]] = []
+    entries: list[models.Entry] = []
+    for eid in ids:
+        entry = await db.get(models.Entry, eid)
+        if entry is None or entry.deleted_at:
+            failed.append({"id": eid, "reason": "不存在或已删除"})
+            continue
+        if new_status and not state_machine.can_transition(entry.status, new_status):
+            failed.append(
+                {"id": eid, "reason": f"状态 {entry.status} 不能改为 {new_status}"}
+            )
+            continue
+        if new_status:
+            entry.status = new_status
+        for k, v in flags.items():
+            setattr(entry, k, bool(v))
+        entries.append(entry)
+        updated.append(eid)
+
     await db.commit()
     # [P2] 批量下线要撤静态页；改状态/置顶/推荐都要让列表页下次访问重建
-    for site_id in {r.site_id for r in rows}:
-        await _purge_static(db, site_id, [r.slug for r in rows if r.site_id == site_id])
-    return {"updated": len(ids), **values}
+    for site_id in {e.site_id for e in entries}:
+        await _purge_static(
+            db, site_id, [e.slug for e in entries if e.site_id == site_id]
+        )
+    result: dict[str, Any] = {"updated": len(updated), "failed": failed}
+    if new_status:
+        result["status"] = new_status
+    result.update(flags)
+    return result
 
 
 # ---- 定时发布调度：手动触发（M2·P1 2.5） ----
@@ -1638,11 +1665,11 @@ async def submit_entry_for_review(
     db: AsyncSession = Depends(get_db),
     current: auth_models.User = Depends(get_current_user),
 ):
-    """提交审核：draft / approved → pending_review。body 可选 {comment}。"""
+    """提交审核：draft / rejected / archived / approved → pending_review。body 可选 {comment}。"""
     entry = await db.get(models.Entry, entry_id)
     if not entry or entry.deleted_at:
         raise HTTPException(404, "Entry not found")
-    if entry.status not in ("draft", "approved"):
+    if not state_machine.can_transition(entry.status, state_machine.PENDING_REVIEW):
         raise HTTPException(400, f"当前状态 {entry.status} 不能提交审核")
 
     # 敏感词拦截放在「提交审核」而不是保存草稿：草稿阶段拦人等于不让人写字，
@@ -1659,7 +1686,7 @@ async def submit_entry_for_review(
         raise HTTPException(422, f"含禁用词：{_words}，请修改后再提交")
 
     old = entry.status
-    entry.status = "pending_review"
+    entry.status = state_machine.PENDING_REVIEW
     await _write_review_log(
         db, entry_id=entry_id, old=old, new="pending_review", action="submit",
         reviewer_id=current.id, comment=(body or {}).get("comment"),
@@ -1681,11 +1708,11 @@ async def review_entry(
     db: AsyncSession = Depends(get_db),
     current: auth_models.User = Depends(require_permission("cms:entry:review")),
 ):
-    """审批：body {action: approve|reject, comment?}。approve→published，reject→draft。"""
+    """审批：body {action: approve|reject, comment?}。approve→approved/published，reject→rejected。"""
     entry = await db.get(models.Entry, entry_id)
     if not entry or entry.deleted_at:
         raise HTTPException(404, "Entry not found")
-    if entry.status != "pending_review":
+    if entry.status != state_machine.PENDING_REVIEW:
         raise HTTPException(400, f"当前状态 {entry.status} 不在待审核")
     action = body.get("action")
     if action not in ("approve", "reject"):
@@ -1696,13 +1723,19 @@ async def review_entry(
         # 这里必须落 approved 而不是 published：调度器只认 approved，
         # 直接发布等于把运营设的排期吞掉，「审核 + 定时发布」就断成两截。
         if entry.scheduled_at and entry.scheduled_at > datetime.now(UTC):
-            entry.status = "approved"
+            target = state_machine.APPROVED
         else:
-            entry.status = "published"
-            if not entry.published_at:
-                entry.published_at = datetime.now(UTC)
+            target = state_machine.PUBLISHED
+        state_machine.ensure_transition(old, target)
+        entry.status = target
+        if target == state_machine.PUBLISHED and not entry.published_at:
+            entry.published_at = datetime.now(UTC)
     else:
-        entry.status = "draft"
+        # 驳回落独立 rejected 态（不再退回 draft）：保留驳回记录与备注，
+        # 运营修改后可重新提交审核。
+        target = state_machine.REJECTED
+        state_machine.ensure_transition(old, target)
+        entry.status = target
     await _write_review_log(
         db, entry_id=entry_id, old=old, new=entry.status, action=action,
         reviewer_id=current.id, comment=body.get("comment"),

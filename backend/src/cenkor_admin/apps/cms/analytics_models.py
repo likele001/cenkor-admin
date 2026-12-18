@@ -162,6 +162,11 @@ class CmsPublishJob(Base):
     external_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     payload: Mapped[dict[str, Any] | None] = mapped_column(json_column(), nullable=True)
+    # P0-4 发布后回读校验：ok / mismatch / failed / skipped / pending
+    readback_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default="pending", default="pending"
+    )
+    readback_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -219,4 +224,57 @@ class CmsSearchLog(Base):
         Index("ix_search_logs_stat_date", "stat_date"),
         Index("ix_search_logs_site_date", "site_id", "stat_date"),
         Index("ix_search_logs_result_date", "result_count", "stat_date"),
+    )
+
+
+class CmsChannelMetricDaily(Base):
+    """外部平台内容效果（抖音 / 小红书 / 公众号）。
+
+    ## 为什么不复用 cms_entry_stats_daily
+
+    那张表的列是「网页行为」口径：pv、uv、读完率、停留时长、跳出。内容分
+    发到抖音、小红书之后，平台给的是曝光、播放、点赞、评论、分享、收藏、
+    涨粉 —— 曝光不等于网页 PV，互动率在那张表里根本没有位置。硬塞进去会
+    让两边口径互相污染，而且一旦合并就再也拆不开。所以另开一张按
+    「平台 × 内容 × 自然日」的表，两边各算各的。
+
+    ## 为什么 entry_id 允许为 0
+
+    平台后台既能看单条内容，也能看账号整体。账号级的数据没有对应条目，用
+    0 占位而不是 NULL —— PostgreSQL 的唯一约束不把两个 NULL 判成重复，
+    用 NULL 会让账号级数据每导入一次就多插一行。
+    """
+
+    __tablename__ = "cms_channel_metrics_daily"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    site_id: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # douyin / xiaohongshu / wechat_mp / shipinhao / bilibili / linkedin / other
+    platform: Mapped[str] = mapped_column(String(32), nullable=False)
+    entry_id: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    job_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    external_url: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    stat_date: Mapped[date] = mapped_column(Date, nullable=False)
+    # 曝光与播放分开：抖音的「曝光」是 feeds 里被推出去，播放才是真点开
+    impressions: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    views: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    clicks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    likes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    comments: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    shares: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    saves: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    follows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    conversions: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # manual=后台补录 / import=批量导入 / api=平台接口回拉
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="manual")
+    synced_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "site_id", "platform", "entry_id", "stat_date", name="uq_channel_metrics_daily"
+        ),
+        Index("ix_channel_metrics_site_platform_date", "site_id", "platform", "stat_date"),
+        Index("ix_channel_metrics_entry_date", "entry_id", "stat_date"),
     )

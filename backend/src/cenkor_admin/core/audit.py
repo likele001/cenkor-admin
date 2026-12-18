@@ -15,6 +15,7 @@ from starlette.responses import Response
 
 from cenkor_admin.core.compat import json_column
 from cenkor_admin.core.db import AsyncSessionLocal, Base
+from cenkor_admin.core.redact import redact_text
 
 log = structlog.get_logger()
 
@@ -43,7 +44,12 @@ class AuditLog(Base):
 
 
 class AuditMiddleware(BaseHTTPMiddleware):
-    """记录所有写操作（POST/PATCH/PUT/DELETE）+ 鉴权请求的审计日志"""
+    """记录所有写操作（POST/PATCH/PUT/DELETE）+ 鉴权请求的审计日志。
+
+    安全不变量：审计只落 method/path/status/ip/UA/变更差异/脱敏后的错误，
+    **不记录 Authorization、Cookie、X-MCP-Key 等敏感头，也不落请求体**；
+    凭据只在内存中解码换 user_id，不进库。
+    """
 
     WRITE_METHODS = {"POST", "PATCH", "PUT", "DELETE"}
 
@@ -84,7 +90,8 @@ class AuditMiddleware(BaseHTTPMiddleware):
             response.headers["X-Request-Id"] = request_id
             return response
         except Exception as e:
-            error = repr(e)[:500]
+            # 异常消息可能夹带凭据片段，落库前脱敏并截断
+            error = (redact_text(repr(e)) or "")[:500]
             raise
         finally:
             duration_ms = int((time.time() - start) * 1000)

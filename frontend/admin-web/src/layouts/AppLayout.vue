@@ -101,6 +101,17 @@ const HOME_BLOCKS_MENU: MenuItem = {
   sort: 79,
 }
 
+// 广告位：新功能，老库菜单表无记录，前端兜底入口。
+const ADS_MENU: MenuItem = {
+  id: 9996,
+  key: 'cms:ads',
+  title: '广告位',
+  path: '/cms/ads',
+  parent_id: null,
+  icon: 'megaphone',
+  sort: 78,
+}
+
 // 会员管理菜单由后端按站点动态生成，老库可能还没有这条记录。
 // 这里做一次性兜底，保证升级后不用先去菜单表里手动加才能看到入口。
 const MEMBER_MENU: MenuItem = {
@@ -116,6 +127,7 @@ function withMemberMenu(items: MenuItem[]): MenuItem[] {
   let out = items.some((m) => m.path === '/cms/home-blocks')
     ? items
     : [...items, HOME_BLOCKS_MENU]
+  if (!out.some((m) => m.path === '/cms/ads')) out = [...out, ADS_MENU]
   if (!out.some((m) => m.path === '/cms/members')) out = [...out, MEMBER_MENU]
   return out
 }

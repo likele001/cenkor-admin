@@ -16,6 +16,8 @@ from cenkor_admin.apps.auth import models as auth_models
 from cenkor_admin.apps.auth.api_key_router import router as api_key_router
 from cenkor_admin.apps.auth.router import router as auth_router
 from cenkor_admin.apps.auth.schemas import UserBrief
+from cenkor_admin.apps.cms.ads_public_router import router as cms_ads_public_router
+from cenkor_admin.apps.cms.ads_router import router as cms_ads_router
 from cenkor_admin.apps.cms.ai.router import router as cms_ai_router
 from cenkor_admin.apps.cms.content_engine_router import router as content_engine_router
 from cenkor_admin.apps.cms.home_blocks_router import router as cms_home_blocks_router
@@ -60,6 +62,8 @@ api_v1_router = APIRouter()
 # 公开接口
 # ============================================================
 api_v1_router.include_router(cms_public_router, prefix="/public", tags=["public"])
+# 广告位素材（匿名取用 + 曝光/点击上报）：官网幻灯、文章横幅、侧边栏都按 slot 取
+api_v1_router.include_router(cms_ads_public_router, prefix="/public", tags=["ads"])
 # 主题静态资源（assets/*.css / *.js）。严格 CSP 禁内联脚本后，
 # 脚本只能由这里对外提供；前缀与 csp.THEME_ASSET_PREFIX 必须一致。
 api_v1_router.include_router(cms_theme_asset_router, prefix="/public", tags=["public"])
@@ -140,6 +144,11 @@ api_v1_router.include_router(
 # 首页区块装修
 api_v1_router.include_router(
     cms_home_blocks_router, prefix="/cms", tags=["cms-home-blocks"],
+    dependencies=[Depends(get_current_user), Depends(cms_permission_guard)],
+)
+# 广告位 / 素材管理：位置与素材都属站点对外呈现配置，权限与首页装修同级
+api_v1_router.include_router(
+    cms_ads_router, prefix="/cms/ads", tags=["cms-ads"],
     dependencies=[Depends(get_current_user), Depends(cms_permission_guard)],
 )
 # CMS AI 能力（对话式建模 / AI 起草 / 翻译 / SEO / 语义检索）

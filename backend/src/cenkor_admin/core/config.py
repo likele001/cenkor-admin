@@ -184,9 +184,27 @@ class Settings(BaseSettings):
     # 写权限总闸门：false 时 Agent 只能读，create/update/publish 一律拒绝。
     # 必须在这里定义字段 —— 只在代码里 getattr 默认值的话，.env 怎么设都不生效。
     MCP_ALLOW_WRITE: bool = True
+    # 该 MCP 密钥被授予的权限码（逗号分隔，对齐 REST 的 cms:entries:read/write 等）。
+    # 留空 = 默认授予读 + 写（与历史行为一致，不收紧）；只填 read 则写类工具被拒绝。
+    # 接缝：下一期密钥绑角色时，把授予集合换成角色权限即可，工具侧无需改动。
+    MCP_PERMISSIONS: str = ""
     # 内容引擎端点的细分权限校验（apps/cms/rbac_guard.py）。
     # 默认开启；出问题置 false 可退回「登录即可」。
     CMS_RBAC_ENFORCE: bool = True
+
+    # ---- 角色绑站 / 越站拦截（P1-4b）----
+    # 开启后：非超管只能访问其角色授权站点；当前站点不在授权集合内 → 403。
+    # 默认关闭（fail-open），保持现网「登录即可、按站点上下文过滤」的行为；
+    # 等后台把各角色站点配好、确认无误后再置 true 启用硬拦截。
+    CMS_SITE_BIND_ENFORCED: bool = False
+
+    # ---- Host 白名单（P0-5）----
+    # 开启后：前台站点请求的 Host 必须命中站点 domain/allowed_hosts 或豁免主机，
+    # 否则明确拒绝。默认关闭，保持现网「未绑定回落默认站」的行为；
+    # 确认域名绑定就绪后再置 true。
+    CMS_HOST_CHECK_ENABLED: bool = False
+    # 额外放行主机（逗号分隔，小写，不含协议/端口）：后台管理域名、内网等。
+    CMS_HOST_ALLOWED_HOSTS: str = ""
 
     # ---- CMS 公开页静态缓存（模板系统 P2）----
     # 后端渲染详情页后把 HTML 落盘，nginx try_files 命中就不回源。
@@ -245,6 +263,10 @@ class Settings(BaseSettings):
     @property
     def cors_origins_list(self) -> list[str]:
         return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+
+    @property
+    def cms_host_allowed_list(self) -> list[str]:
+        return [h.strip().lower() for h in self.CMS_HOST_ALLOWED_HOSTS.split(",") if h.strip()]
 
     @property
     def is_postgres(self) -> bool:

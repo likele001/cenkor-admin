@@ -9,6 +9,7 @@
  */
 import { computed, onMounted, ref } from 'vue'
 import { api } from '@/lib/api'
+import CalendarPanel from '@/components/cms/CalendarPanel.vue'
 
 interface AiRow {
   kind: string
@@ -226,6 +227,8 @@ onMounted(load)
         </div>
       </div>
     </div>
+
+    <CalendarPanel />
 
     <div class="card space-y-3">
       <div class="flex items-center justify-between">

@@ -33,9 +33,11 @@ from cenkor_admin.apps.cms.ai import copilot, fact_check, pricing
 from cenkor_admin.apps.cms.ai import ingest as ingest_mod
 from cenkor_admin.apps.cms.ai.admin_router import router as admin_router
 from cenkor_admin.apps.cms.ai.batch_router import router as batch_router
+from cenkor_admin.apps.cms.ai.calendar_router import router as calendar_router
 from cenkor_admin.apps.cms.ai.content_health import entry_health, site_health
 from cenkor_admin.apps.cms.ai.dashboard import router as dashboard_router
 from cenkor_admin.apps.cms.ai.embedding import vectorize_entry, vectorize_pending
+from cenkor_admin.apps.cms.ai.geo_health_router import router as geo_health_router
 from cenkor_admin.apps.cms.ai.health_report import render_html, render_markdown
 from cenkor_admin.apps.cms.ai.internal_link import (
     delete_link,
@@ -73,6 +75,10 @@ router.include_router(batch_router)
 router.include_router(memory_router)
 router.include_router(publish_router)
 router.include_router(stats_router)
+# 排期日历：把已有排期/发布摊到时间轴，只读不写
+router.include_router(calendar_router)
+# GEO 体检：答案卡覆盖度与完整度盘点，只读不写
+router.include_router(geo_health_router)
 router.include_router(knowledge_router)
 router.include_router(landing_router)
 # Agent 工作流编排：拖拽画布定义的流水线，执行引擎在 workflow_engine
@@ -920,6 +926,77 @@ async def suggest_seo(
     except Exception as exc:
         await db.rollback()
         raise _map_llm_error(exc) from exc
+
+
+@router.post("/entries/{entry_id}/geo", summary="生成 GEO 答案卡与问答对（不落库）")
+async def suggest_geo(
+    entry_id: int,
+    body: dict[str, Any] = Body(default={}),
+    db: AsyncSession = Depends(get_db),
+    user: auth_models.User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """面向答案引擎的答案卡与问答对。
+
+    与 SEO 拆成两个端点，是因为验收标准不同：SEO 只要不违规，GEO 的答案
+    会被 AI 引擎原样引用，必须人工过一眼。所以这里同样只给建议。
+    """
+    await _require_ai(db)
+    entry = await _load_entry(db, entry_id)
+    try:
+        result = await copilot.suggest_geo(
+            db, entry, created_by=user.id, lang=str(body.get("lang") or "zh-CN")
+        )
+        await db.commit()
+        return {"entry_id": entry_id, **result}
+    except Exception as exc:
+        await db.rollback()
+        raise _map_llm_error(exc) from exc
+
+
+@router.put("/entries/{entry_id}/geo", summary="保存人工确认后的 GEO 答案卡")
+async def save_geo(
+    entry_id: int,
+    body: dict[str, Any] = Body(...),
+    db: AsyncSession = Depends(get_db),
+    user: auth_models.User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """把确认后的 ``geo`` 合并进 ``entry.seo``，不动 SEO 的其它键。
+
+    整体替换 ``seo`` 会把标题/描述/关键词一起抹掉 —— 那是另一条业务线的
+    产物，不能因为保存 GEO 就丢。所以这里只改 ``seo["geo"]`` 这一个键。
+    """
+    answer = str(body.get("answer") or "").strip()
+    if not answer:
+        raise HTTPException(status_code=400, detail="答案卡不能为空")
+
+    faq_in = body.get("faq")
+    if faq_in is not None and not isinstance(faq_in, list):
+        raise HTTPException(status_code=400, detail="faq 必须是数组")
+
+    faq: list[dict[str, str]] = []
+    for it in (faq_in or [])[:8]:
+        if not isinstance(it, dict):
+            continue
+        q = str(it.get("q") or "").strip()
+        a = str(it.get("a") or "").strip()
+        if q and a:
+            faq.append({"q": q[:200], "a": a[:1200]})
+
+    entry = await _load_entry(db, entry_id)
+    seo = dict(entry.seo or {})
+    seo["geo"] = {
+        "answer": answer[:600],
+        "faq": faq,
+        "entities": [
+            str(e).strip()[:60]
+            for e in (body.get("entities") or [])
+            if str(e).strip()
+        ][:8],
+        "citation_hint": str(body.get("citation_hint") or "").strip()[:300],
+    }
+    entry.seo = seo
+    await db.commit()
+    return {"entry_id": entry_id, "geo": seo["geo"]}
 
 
 # ---------------------------------------------------------------------------

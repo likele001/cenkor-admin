@@ -65,6 +65,7 @@ def _register_all_models() -> None:
     from cenkor_admin.apps.rbac import models as _rbac  # noqa
     from cenkor_admin.apps.cms import models as _cms  # noqa
     from cenkor_admin.apps.cms.ai import models as _cms_ai  # noqa: F401  AI 层两张表
+    from cenkor_admin.apps.cms import ads_models as _cms_ads  # noqa: F401  广告位/素材
     from cenkor_admin.apps.member import models as _member  # noqa: F401  站点会员中心
     from cenkor_admin.apps.system import models as _system  # noqa
     from cenkor_admin.apps.portal import models as _portal  # noqa

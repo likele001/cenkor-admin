@@ -59,6 +59,26 @@ async def stats_entries(
     return {"items": items, "days": days, "count": len(items)}
 
 
+@router.get("/stats/entries/{entry_id}", summary="单篇效果明细下钻")
+async def stats_entry_detail(
+    entry_id: int,
+    days: int = Query(default=30, ge=1, le=365),
+    db: AsyncSession = Depends(get_db),
+    user: auth_models.User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """从排行下钻到单篇：站内趋势、来源渠道、外部平台表现一次返回。
+
+    站点归属不匹配或条目已删除时返回 404，不暴露其他站点内容。
+    """
+    site_id = current_site_id() or 1
+    detail = await cms_stats.entry_detail(
+        db, site_id=site_id, entry_id=entry_id, days=days
+    )
+    if detail is None:
+        raise HTTPException(404, "内容不存在或不属于当前站点")
+    return detail
+
+
 @router.get("/stats/insights", summary="效果回填结论：低效内容 / 零流量 / 主题权重")
 async def stats_insights(
     days: int = Query(default=30, ge=1, le=365),
@@ -220,3 +240,48 @@ async def stats_production(
         "workflow": {r.status: r.n for r in wf_rows},
         "collect_pending": int(collect_pending),
     }
+
+
+@router.get("/stats/channel-metrics", summary="外部平台效果（抖音/小红书/公众号）")
+async def stats_channel_metrics(
+    days: int = Query(default=30, ge=1, le=365),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+    user: auth_models.User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """平台卡片 + 内容排行一次返回。
+
+    与 ``/stats/overview`` 刻意分开：那边是站内 PV/UV 口径（自建埋点采的），
+    这边是平台后台的曝光/互动口径。两边数字本来就不一样，合在一个响应里
+    最容易被人当成同一个「流量」来加总。
+    """
+    site_id = current_site_id() or 1
+    return await cms_stats.channel_metrics_overview(
+        db, site_id=site_id, days=days, limit=limit
+    )
+
+
+@router.post("/stats/channel-metrics", summary="补录/导入外部平台效果数据")
+async def stats_channel_metrics_import(
+    payload: dict[str, Any] = Body(...),
+    db: AsyncSession = Depends(get_db),
+    user: auth_models.User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """按「平台 × 内容 × 日期」覆盖写入。
+
+    ``{"source": "manual", "rows": [{"platform": "抖音", "stat_date":
+    "2026-12-14", "title": "标题", "曝光": "1.2万", "点赞": 320, ...}]}``
+
+    只有标题没有 entry_id 也能用：后端按标题反查条目，查不到就记成账号级
+    （entry_id=0），不会把数字挂到别的内容上。
+    """
+    rows = payload.get("rows")
+    if not isinstance(rows, list) or not rows:
+        raise HTTPException(400, "rows 不能为空")
+    source = str(payload.get("source") or "manual")
+    try:
+        return await cms_stats.upsert_channel_metrics(
+            db, rows=rows, source=source, site_id=current_site_id() or 1
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc

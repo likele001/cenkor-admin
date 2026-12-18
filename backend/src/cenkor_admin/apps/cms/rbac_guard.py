@@ -48,10 +48,15 @@ from __future__ import annotations
 
 import structlog
 from fastapi import Depends, HTTPException, Request
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from cenkor_admin.api.deps import get_current_user, user_has_permission
 from cenkor_admin.apps.auth import models as auth_models
+from cenkor_admin.apps.rbac.models import RoleSite
+from cenkor_admin.core import site_scope
 from cenkor_admin.core.config import get_settings
+from cenkor_admin.core.db import get_db
 
 # 必须用 structlog：守卫里的日志带结构化 kwargs（path/method/perm），
 # 标准库 Logger 不支持，会 TypeError -> 403 变成 500。
@@ -184,6 +189,7 @@ _PERM_RULES: tuple[tuple[str, str | None, str | None], ...] = (
     ("/delivery", "cms:site:read", "cms:site:write"),
     ("/ab", "cms:site:read", "cms:site:write"),
     ("/home-blocks", "cms:site:read", "cms:site:write"),
+    ("/ads", "cms:site:read", "cms:site:write"),
     ("/site-config", "cms:site:read", "cms:site:write"),
     ("/templates", "cms:site:read", "cms:site:write"),
     # 站点会员：读会员资料/统计用站点读权限，改资料/积分/等级用站点写权限
@@ -232,9 +238,21 @@ def resolve_cms_permission(route_path: str, method: str) -> tuple[bool, str | No
     return True, (best[2] if is_write else best[1])
 
 
+async def _authorized_site_ids(db: AsyncSession, user: auth_models.User) -> set[int]:
+    """收集用户所有角色授权的站点 id；无角色返回空集合。"""
+    role_ids = [ur.role_id for ur in getattr(user, "roles", [])]
+    if not role_ids:
+        return set()
+    rows = await db.execute(
+        select(RoleSite.site_id).where(RoleSite.role_id.in_(role_ids))
+    )
+    return {r[0] for r in rows.all()}
+
+
 async def cms_permission_guard(
     request: Request,
     user: auth_models.User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> None:
     """router 级守卫：一次挂载覆盖整个 `/cms` 前缀。"""
     if not getattr(get_settings(), "CMS_RBAC_ENFORCE", True):
@@ -263,3 +281,21 @@ async def cms_permission_guard(
             user_id=getattr(user, "id", None),
         )
         raise HTTPException(status_code=403, detail=f"无权限：{code}")
+
+    # P1-4b 角色绑站 / 越站拦截：开关开启后，非超管只能进角色授权站点。
+    # 站点上下文缺失（脚本/CLI 场景）放行，避免把后台任务一并挡掉。
+    settings = get_settings()
+    if getattr(settings, "CMS_SITE_BIND_ENFORCED", False) and not getattr(user, "is_superuser", False):
+        current_site = site_scope.current_site_id()
+        if current_site is not None:
+            allowed = await _authorized_site_ids(db, user)
+            if current_site not in allowed:
+                log.info(
+                    "cms.site.denied",
+                    path=route_path,
+                    method=request.method,
+                    site_id=current_site,
+                    user_id=getattr(user, "id", None),
+                    allowed=list(allowed),
+                )
+                raise HTTPException(status_code=403, detail="无权访问该站点")

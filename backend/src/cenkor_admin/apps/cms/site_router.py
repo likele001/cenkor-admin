@@ -70,6 +70,7 @@ class SiteIn(BaseModel):
     name: str = Field(..., max_length=120)
     kind: str = Field("main", max_length=20)
     domain: str | None = Field(None, max_length=255)
+    allowed_hosts: list[str] | None = None
     locale: str = Field("zh-CN", max_length=20)
     default_lang: str | None = Field(None, max_length=20)
     site_mode: str = Field("article", max_length=20)
@@ -84,6 +85,7 @@ class SiteUpdate(BaseModel):
     name: str | None = Field(None, max_length=120)
     kind: str | None = Field(None, max_length=20)
     domain: str | None = Field(None, max_length=255)
+    allowed_hosts: list[str] | None = None
     locale: str | None = Field(None, max_length=20)
     default_lang: str | None = Field(None, max_length=20)
     site_mode: str | None = Field(None, max_length=20)
@@ -102,6 +104,7 @@ class SiteOut(BaseModel):
     name: str
     kind: str
     domain: str | None
+    allowed_hosts: list[str] | None
     locale: str
     default_lang: str | None
     site_mode: str
@@ -169,6 +172,18 @@ def _normalize_domain(domain: str | None) -> str | None:
     d = re.sub(r"^https?://", "", d)
     d = d.split("/")[0].split(":")[0]
     return d or None
+
+
+def _normalize_allowed_hosts(hosts: list[str] | None) -> list[str] | None:
+    """别名白名单去协议 / 端口 / 路径，小写去重；空列表归一为 None。"""
+    if not hosts:
+        return None
+    out: list[str] = []
+    for raw in hosts:
+        h = _normalize_domain(raw)
+        if h and h not in out:
+            out.append(h)
+    return out or None
 
 
 # ---------------------------------------------------------------- 查询
@@ -343,6 +358,7 @@ async def create_site(body: SiteIn, db: DBSession) -> SiteOut:
         name=body.name,
         kind=body.kind,
         domain=domain,
+        allowed_hosts=_normalize_allowed_hosts(body.allowed_hosts),
         locale=body.locale,
         default_lang=body.default_lang or body.locale,
         site_mode=body.site_mode,
@@ -399,6 +415,8 @@ async def update_site(site_id: int, body: SiteUpdate, db: DBSession) -> SiteOut:
     if "domain" in data:
         data["domain"] = _normalize_domain(data["domain"])
         await _ensure_keys_free(db, site.key, data["domain"], exclude=site_id)
+    if "allowed_hosts" in data:
+        data["allowed_hosts"] = _normalize_allowed_hosts(data["allowed_hosts"])
 
     for k, v in data.items():
         setattr(site, k, v)

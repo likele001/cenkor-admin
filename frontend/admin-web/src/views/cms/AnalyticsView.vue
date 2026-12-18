@@ -18,6 +18,8 @@ const { t } = useI18n()
  */
 import { computed, onMounted, ref } from 'vue'
 import { api } from '@/lib/api'
+import ChannelMetricsPanel from '@/components/cms/ChannelMetricsPanel.vue'
+import GeoHealthPanel from '@/components/cms/GeoHealthPanel.vue'
 
 interface Overview {
   days: number
@@ -338,6 +340,12 @@ onMounted(load)
           </table>
         </div>
       </div>
+
+      <!-- 外部平台效果：站外口径，单独一块，不和站内 PV 相加 -->
+      <ChannelMetricsPanel :days="days" />
+
+      <!-- AI 检索准备度：答案卡覆盖度与完整度体检 -->
+      <GeoHealthPanel />
 
       <!-- 三类洞察 -->
       <div class="grid grid-cols-1 gap-4 xl:grid-cols-3">

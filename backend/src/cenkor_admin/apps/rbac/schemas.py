@@ -16,6 +16,7 @@ class RoleBase(BaseModel):
 class RoleCreate(RoleBase):
     permission_ids: list[int] = []
     menu_ids: list[int] = []
+    site_ids: list[int] = []
 
 
 class RoleUpdate(BaseModel):
@@ -23,6 +24,7 @@ class RoleUpdate(BaseModel):
     description: str | None = None
     permission_ids: list[int] | None = None
     menu_ids: list[int] | None = None
+    site_ids: list[int] | None = None
 
 
 class RoleOut(RoleBase):
@@ -31,6 +33,7 @@ class RoleOut(RoleBase):
     created_at: datetime
     permission_ids: list[int] = []
     menu_ids: list[int] = []
+    site_ids: list[int] = []
     model_config = ConfigDict(from_attributes=True)
 
 

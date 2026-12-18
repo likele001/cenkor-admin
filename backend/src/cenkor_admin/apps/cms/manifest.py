@@ -121,7 +121,9 @@ MANIFEST = AppManifest(
                 {"key": "cms:theme-market", "title": "模板市场", "path": "/cms/theme-market", "sort": 54},
                 {"key": "cms:products", "title": "产品", "path": "/cms/products", "sort": 54},
                 {"key": "cms:cases",    "title": "案例", "path": "/cms/cases", "sort": 55},
-                {"key": "cms:news",     "title": "新闻", "path": "/cms/news", "sort": 56},
+                # 新闻入口已隐藏（2026-12-16）：新闻统一走「通用内容」的 news 类型，
+                # 旧 cms_news 表仅保留历史数据；如需恢复，取消下一行注释并同步 rbac_menus。
+                # {"key": "cms:news",     "title": "新闻", "path": "/cms/news", "sort": 56},
                 # 多站点：先「站点管理」（建站 / 切换 / 删除），再「建站方案」（AI 规划），
                 # 最后「站点配置」（调当前站的细节）。这个顺序对应真实使用路径：
                 # 建站 → 规划内容 → 调参数。此前只登记了「站点配置」，
