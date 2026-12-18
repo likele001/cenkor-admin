@@ -26,6 +26,15 @@ Cenkor Admin 文档目录。按用途选择。
 | [**release/**](release/) | 发布记录与产物说明 |
 | [**addons/website_cms.md**](addons/website_cms.md) | 可选：外部官网 CMS 对接 |
 
+### 内容运营与 AI 进阶（v0.8.5 / v0.8.6 新增）
+
+| 文档 | 用途 |
+|------|------|
+| [**cms-operations.md**](cms-operations.md) | **内容运营全景** —— 全站埋点自动注入与站点隔离 · 渠道指标 · 排期日历 · 发布状态机与回读校验 · GEO 覆盖度体检 · 站点接入清单 · 角色绑定站点 |
+| [**ai-advanced.md**](ai-advanced.md) | **AI 进阶** —— 同能力多服务商主备轮换（`cms_ai_routes`）· 天翼星辰 Xing4.1-Preview · 关闭深度思考 · 路径覆盖 · 改写结果级缓存 · 上游 403 区分 |
+| [**cms-ads.md**](cms-ads.md) | **广告位三层模型** —— 坑位 / 创意 / 内嵌排期 · 素材 HTML 白名单净化 · 公开取用与上报接口 |
+| [**closed-source-apps.md**](closed-source-apps.md) | **闭源应用安装** —— `dev_method=platform` 预检 · 迁移按目录原样落盘 · 公开路由自动挂载 · 升级回滚 |
+
 ## 面向使用者（给「用系统的人」看）
 
 站点入口：<https://docs.user.023ent.net/cenkor-admin/05-用户手册/>（后台侧栏底部「使用手册」直达当前模块对应的那本）
@@ -73,7 +82,8 @@ Cenkor Admin 文档目录。按用途选择。
 7. 打包给别人 → `packaging.md`
 8. 发版 / 升级 → `upgrade.md`（**打 tag 前先看 `release-gate.md`**：门禁拦什么、被拦了怎么修）
 9. 接官网 → `addons/website_cms.md`
-10. **要上手用某个应用（发起 / 审批单据）** → `05-用户手册/` 里挑对应那份
+10. **内容运营 / 新 AI 能力** → `cms-operations.md` + `ai-advanced.md`（v0.8.5 / v0.8.6 新增）
+11. **要上手用某个应用（发起 / 审批单据）** → `05-用户手册/` 里挑对应那份
 
 ## 文档维护约定
 
