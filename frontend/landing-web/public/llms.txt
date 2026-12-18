@@ -6,7 +6,7 @@
 - 官网：https://admin.cenkor.cn/landing/
 - 文档中心：https://admin.cenkor.cn/landing/docs
 - 语言：zh-CN
-- 更新：2026-12-04
+- 更新：2026-12-18
 
 ## 官网页面
 
@@ -20,12 +20,16 @@
 
 ## 技术文档中心
 
-共 46 篇：
+共 50 篇：
 
 - [Cenkor Admin 系统更新日志](https://admin.cenkor.cn/landing/docs-content/CHANGELOG.md)
+- [AI 能力进阶：服务商轮换 · 天翼星辰 · 改写缓存](https://admin.cenkor.cn/landing/docs-content/ai-advanced.md)
 - [AI 配置 · 后台可视化管理](https://admin.cenkor.cn/landing/docs-content/ai-settings.md)
 - [Cenkor Admin · 宝塔面板部署指南](https://admin.cenkor.cn/landing/docs-content/baota_static_deploy.md)
+- [闭源应用的安装与迁移落盘](https://admin.cenkor.cn/landing/docs-content/closed-source-apps.md)
+- [广告位三层模型（坑位 · 创意 · 排期）](https://admin.cenkor.cn/landing/docs-content/cms-ads.md)
 - [CMS AI 能力](https://admin.cenkor.cn/landing/docs-content/cms-ai.md)
+- [内容运营全景：埋点 · 效果 · 排期 · 发布 · GEO](https://admin.cenkor.cn/landing/docs-content/cms-operations.md)
 - [Cenkor Admin · 核心平台（不含官网）](https://admin.cenkor.cn/landing/docs-content/core_platform.md)
 - [cenkor-admin 数据库迁移规范（开发者必读）](https://admin.cenkor.cn/landing/docs-content/database-migrations.md)
 - [Cenkor Admin · 部署方案（权威）](https://admin.cenkor.cn/landing/docs-content/deploy.md)
