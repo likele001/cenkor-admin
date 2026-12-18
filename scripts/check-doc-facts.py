@@ -52,6 +52,8 @@ NOT_TABLES = {
     "portal_payload", "portal_token", "cms_page_router",
     # 模板 API 的装饰器名，不是表
     "cms_api",
+    # MCP 工具名（不是表）
+    "cms_delete_entry", "cms_restore_entry",
 }
 
 # 文档示例里虚构的 App key / 占位符：它们的存在意义就是「教你怎么写」，
