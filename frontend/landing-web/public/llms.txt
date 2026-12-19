@@ -6,7 +6,7 @@
 - 官网：https://admin.cenkor.cn/landing/
 - 文档中心：https://admin.cenkor.cn/landing/docs
 - 语言：zh-CN
-- 更新：2026-12-18
+- 更新：2026-12-19
 
 ## 官网页面
 

@@ -18,7 +18,10 @@ interface MediaItem {
 }
 
 const media = ref<MediaItem[]>([])
+const total = ref(0)
+const page = ref(1)
 const loading = ref(true)
+const loadingMore = ref(false)
 const error = ref('')
 const uploading = ref(false)
 const dragOver = ref(false)
@@ -33,13 +36,33 @@ async function load() {
   error.value = ''
   try {
     const { data } = await api.get('/api/v1/cms/media', {
-      params: { page_size: 200, search: search.value || undefined },
+      params: { page: 1, page_size: 200, search: search.value || undefined },
     })
     media.value = data.items
+    total.value = data.total ?? data.items.length
+    page.value = 1
   } catch (e: any) {
     error.value = e?.response?.data?.detail || t("caseEdit.loadFailed")
   } finally {
     loading.value = false
+  }
+}
+
+async function loadMore() {
+  if (loadingMore.value || media.value.length >= total.value) return
+  loadingMore.value = true
+  try {
+    const next = page.value + 1
+    const { data } = await api.get('/api/v1/cms/media', {
+      params: { page: next, page_size: 200, search: search.value || undefined },
+    })
+    media.value = [...media.value, ...data.items]
+    page.value = next
+    total.value = data.total ?? total.value
+  } catch (e: any) {
+    error.value = e?.response?.data?.detail || t("caseEdit.loadFailed")
+  } finally {
+    loadingMore.value = false
   }
 }
 
@@ -86,8 +109,9 @@ const filtered = computed(() => {
   return media.value
 })
 
+const allLoaded = computed(() => media.value.length >= total.value)
 const stats = computed(() => ({
-  total: media.value.length,
+  total: total.value,
   images: media.value.filter(m => m.mime.startsWith('image/')).length,
   totalSize: media.value.reduce((s, m) => s + m.size, 0),
 }))
@@ -155,12 +179,12 @@ watch(search, () => { load() })
           <div class="text-sm text-ink-500 mt-1">{{ t('media.总文件数_ck7e1y') }}</div>
         </div>
         <div class="card text-center">
-          <div class="text-3xl font-semibold">{{ stats.images }}</div>
-          <div class="text-sm text-ink-500 mt-1">{{ t('media.图片_ff9l') }}</div>
+          <div class="text-3xl font-semibold">{{ stats.images }}<span v-if="!allLoaded" class="text-base text-ink-400"> / ?</span></div>
+          <div class="text-sm text-ink-500 mt-1">{{ t('media.图片_ff9l') }}<span v-if="!allLoaded"> · 已加载 {{ media.length }}</span></div>
         </div>
         <div class="card text-center">
-          <div class="text-3xl font-semibold">{{ formatSize(stats.totalSize) }}</div>
-          <div class="text-sm text-ink-500 mt-1">{{ t('media.总大小_ej39f') }}</div>
+          <div class="text-3xl font-semibold">{{ formatSize(stats.totalSize) }}<span v-if="!allLoaded" class="text-base text-ink-400"> +</span></div>
+          <div class="text-sm text-ink-500 mt-1">{{ t('media.总大小_ej39f') }}<span v-if="!allLoaded"> · 已加载 {{ media.length }}</span></div>
         </div>
       </div>
 
@@ -221,6 +245,13 @@ watch(search, () => { load() })
             </span>
           </div>
         </div>
+      </div>
+
+      <!-- 分页：后端单页上限 200，超出需逐页加载 -->
+      <div v-if="!allLoaded && !loading && !error" class="mt-6 text-center">
+        <button @click="loadMore" :disabled="loadingMore" class="btn-outline text-sm">
+          {{ loadingMore ? t('usersList.加载中_b0k5km') : `加载更多（已显示 ${media.length} / 共 ${total}）` }}
+        </button>
       </div>
 
       <!-- 详情侧栏（选中时显示）-->
