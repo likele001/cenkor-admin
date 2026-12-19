@@ -48,5 +48,11 @@
 `20261216_1000_ads.py` 建好，前端菜单（`AppLayout.vue` 的兜底入口）与
 `/cms/ads`、`/cms/ads/:slotId/creatives` 两个页面已就绪。
 
-⚠️ 截至 v0.8.6，`ads_router` / `ads_public_router` **尚未在 `api/v1/__init__.py` 完成注册**
-（前端已按 `/api/v1/cms/ads/...` 调用）。上线前需确认挂载，否则接口返回 404。
+✅ 路由已在 `api/v1/__init__.py` 完成注册（修复提交 `558cfed`）：
+
+| 路由 | 挂载前缀 | 完整路径示例 |
+|---|---|---|
+| `ads_router`（管理，登录 + 站点守卫） | `/cms/ads` | `GET /api/v1/cms/ads/slots` |
+| `ads_public_router`（匿名） | `/public` | `GET /api/v1/public/ads?code=home_carousel` |
+
+未登录访问管理接口返回 401（非 404），带 token 返回 200。
