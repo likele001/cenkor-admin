@@ -117,6 +117,36 @@ def _ext_of(data: bytes, mime: str) -> str:
     return "png" if "png" in (mime or "") else "jpg"
 
 
+def _optimize_image(data: bytes, fallback_size: str) -> tuple[bytes, str, tuple[int | None, int | None]]:
+    """生图服务常返无损 PNG（1024² 约 1.5~2MB）；照片类转 WebP q82 通常只剩 5~10%。
+
+    转码失败、或转完反而更大都回退原图——一次生成按张收费，不能因为压缩把图弄丢。
+    返回 (最终字节, mime, (宽, 高))；宽高从原图读，WebP 头不便手工解析。
+    """
+    orig_mime = "image/png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+    orig_wh = _image_size(data, fallback_size)
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(data)) as im:
+            wh = (im.width, im.height)
+            if im.format in ("PNG", "JPEG"):
+                buf = io.BytesIO()
+                im.save(buf, format="WEBP", quality=82, method=6)
+                out = buf.getvalue()
+                if 0 < len(out) < len(data):
+                    logger.info(
+                        "cms.illustration.webp bytes_before={} bytes_after={}",
+                        len(data),
+                        len(out),
+                    )
+                    return out, "image/webp", wh
+            return data, orig_mime, wh
+    except Exception as exc:
+        logger.warning("cms.illustration.webp_failed err={}", exc)
+        return data, orig_mime, orig_wh
+
+
 async def _resolve_bytes(urls: list[str], b64: list[str]) -> tuple[bytes, str]:
     """服务商两种返回习惯：给 URL 或给 b64。两个都接，先 URL 后 b64。"""
     if urls:
@@ -228,7 +258,7 @@ async def generate_for_entry(
             raise LLMError("生图结果为空")
 
         data, src_url = await _resolve_bytes(result.urls, result.b64)
-        mime = "image/png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+        data, mime, wh = _optimize_image(data, size)
         ext = _ext_of(data, mime)
 
         bucket = await s3.public_bucket()
@@ -240,7 +270,7 @@ async def generate_for_entry(
         except Exception:
             url = f"/{bucket}/{key}"
 
-        width, height = _image_size(data, size)
+        width, height = wh
         media = Media(
             site_id=_entry_site_id,
             bucket=bucket,
