@@ -16,6 +16,8 @@ from cenkor_admin.apps.auth import models as auth_models
 from cenkor_admin.apps.auth.api_key_router import router as api_key_router
 from cenkor_admin.apps.auth.router import router as auth_router
 from cenkor_admin.apps.auth.schemas import UserBrief
+from cenkor_admin.apps.cms.ads_public_router import router as ads_public_router
+from cenkor_admin.apps.cms.ads_router import router as ads_router
 from cenkor_admin.apps.cms.ai.router import router as cms_ai_router
 from cenkor_admin.apps.cms.content_engine_router import router as content_engine_router
 from cenkor_admin.apps.cms.home_blocks_router import router as cms_home_blocks_router
@@ -85,6 +87,8 @@ api_v1_router.include_router(builder_public_router, prefix="/public", tags=["bui
 from cenkor_admin.apps.cms.tracking_router import router as cms_tracking_router
 
 api_v1_router.include_router(cms_tracking_router, prefix="/public", tags=["tracking"])
+# 广告公开接口：按坑位 code 取创意 + 曝光/点击上报（访客浏览器直接调用，勿加鉴权）
+api_v1_router.include_router(ads_public_router, prefix="/public", tags=["ads-public"])
 
 # CMS 兜底路由（按后台配置的 URL 规则反解地址）注册在本文件末尾，
 # 见文件底部：/{full_path:path} 是通配路由，必须先注册完所有 /public 子路由。
@@ -140,6 +144,11 @@ api_v1_router.include_router(
 # 首页区块装修
 api_v1_router.include_router(
     cms_home_blocks_router, prefix="/cms", tags=["cms-home-blocks"],
+    dependencies=[Depends(get_current_user), Depends(cms_permission_guard)],
+)
+# 广告位管理（坑位 / 创意 CRUD），内部路由为 /slots、/creatives，统一挂 /cms/ads
+api_v1_router.include_router(
+    ads_router, prefix="/cms/ads", tags=["cms-ads"],
     dependencies=[Depends(get_current_user), Depends(cms_permission_guard)],
 )
 # CMS AI 能力（对话式建模 / AI 起草 / 翻译 / SEO / 语义检索）
