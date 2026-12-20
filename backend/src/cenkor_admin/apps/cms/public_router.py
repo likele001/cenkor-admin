@@ -2663,12 +2663,18 @@ async def media_thumbnail(
 
     from PIL import Image
 
-    media = await db.get(models.Media, media_id)
-    if not media or media.deleted_at:
-        raise HTTPException(404, "Media not found")
+    from cenkor_admin.core.site_scope import site_scope_bypass
 
-    if (media.mime or "").startswith("video/"):
-        media = await _video_poster_media(db, media)
+    # 媒体 id 全局唯一，缩略图按 id 直读，不该受「当前站点」过滤。
+    # 后台媒体库能跨站浏览，但公开接口挂的是 admin 域名 -> site 1，
+    # 不过滤会把 site 6 等其它站点的图误判成 404（列表有、缩略图裂）。
+    with site_scope_bypass():
+        media = await db.get(models.Media, media_id)
+        if not media or media.deleted_at:
+            raise HTTPException(404, "Media not found")
+
+        if (media.mime or "").startswith("video/"):
+            media = await _video_poster_media(db, media)
 
     if not (media.mime or "").startswith("image/"):
         raise HTTPException(400, "非图片类型")
