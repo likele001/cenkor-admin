@@ -22,13 +22,10 @@ export interface SeoEntry {
 /** 站点根（与 vite base `base: '/landing/'` 保持一致，末尾无斜杠） */
 export const SITE_BASE = 'https://admin.cenkor.cn/landing'
 
-export interface MetaTag {
-  name?: string
-  property?: string
-  content: string
-  /** 兼容 unhead Meta 的扩展属性（data-* 等），vue-tsc 才收得下 */
-  [key: string]: string | undefined
-}
+import type { ResolvableMeta } from '@unhead/vue'
+
+/** unhead 3 的 meta 类型（name / property / charset 等由官方联合类型收窄） */
+export type MetaTag = ResolvableMeta
 
 /**
  * 全站固定、不随路由变化的 head 标签。
