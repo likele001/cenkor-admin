@@ -20,7 +20,8 @@ import re
 from typing import Any
 
 from loguru import logger
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cenkor_admin.apps.cms.ai.models import CmsEmbedding
@@ -182,17 +183,28 @@ async def vectorize_entry(
         total_tokens += int(_meta.get("prompt_tokens") or 0)
         total_latency += int(_meta.get("latency_ms") or 0)
         if row is None:
-            session.add(
-                CmsEmbedding(
-                    entry_id=entry.id,
-                    field=FIELD_COMBINED,
-                    lang=lang,
-                    vector=vector,
-                    dim=len(vector),
-                    content_hash=h,
-                    model=llm.embed_model,
-                )
+            # 并发补建时两个事务可能同时判定「不存在」；用 UPSERT 避免
+            # uq_cms_embedding_target 冲突把整批 50 条已花掉的 embedding 调用全回滚。
+            stmt = pg_insert(CmsEmbedding).values(
+                entry_id=entry.id,
+                field=FIELD_COMBINED,
+                lang=lang,
+                vector=vector,
+                dim=len(vector),
+                content_hash=h,
+                model=llm.embed_model,
             )
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["entry_id", "field", "lang"],
+                set_={
+                    "vector": stmt.excluded.vector,
+                    "dim": stmt.excluded.dim,
+                    "content_hash": stmt.excluded.content_hash,
+                    "model": stmt.excluded.model,
+                    "updated_at": func.now(),
+                },
+            )
+            await session.execute(stmt)
         else:
             row.vector = vector
             row.dim = len(vector)

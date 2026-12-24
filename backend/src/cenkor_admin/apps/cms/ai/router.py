@@ -1134,6 +1134,14 @@ async def rebuild_vectors(
     user: auth_models.User = Depends(get_current_user),
 ) -> dict[str, Any]:
     await _require_ai(db)
+    # 补建是逐条调嵌入 API 的长事务：前端超时重试 / 多标签页并发会重复烧钱，
+    # 且并发 INSERT 会撞 uq_cms_embedding_target。拿不到锁直接快速返回 busy。
+    from sqlalchemy import text as _text
+
+    locked = await db.scalar(_text("SELECT pg_try_advisory_xact_lock(72910421)"))
+    if not locked:
+        return {"scanned": 0, "processed": 0, "created": 0, "api_calls": 0, "busy": True}
+
     limit = int(body.get("limit") or 50)
     force = bool(body.get("force", False))
     entry_id = body.get("entry_id")
@@ -1179,37 +1187,67 @@ async def ai_usage(
     }
 
 
-@router.get("/usage/apps", summary="AI 用量 · 按应用/站（SKU）明细")
+@router.get("/usage/apps", summary="AI 用量 · 按功能/模型/调用人明细")
 async def ai_usage_apps(
     days: int = Query(default=30, ge=1, le=365),
+    group_by: str = Query(default="kind"),
     db: AsyncSession = Depends(get_db),
     user: auth_models.User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """按站+应用双维度看调用数 / token / 成本 / 耗时，回答「哪个功能在烧钱」。
+    """按功能 / 模型 / 调用人三维看调用数 / token / 成本 / 耗时，回答「哪个功能在烧钱」。
 
     与 /usage 的月聚合不同：这里看最近 days 天，且给出每日趋势，
-    便于看某次发布后某个应用用量突然起飞。
+    便于看某次发布后某个功能用量突然起飞。
+
+    旧版按 params->>'app_key' 分组，但调用方从来没写过 app_key，
+    结果 100% 落到 _other —— 分组字段必须是真实有值的维度。
     """
     from datetime import timedelta, timezone
 
     from sqlalchemy import text as _text
 
+    if group_by not in {"kind", "model", "user", "app"}:
+        raise HTTPException(400, "group_by must be kind / model / user / app")
+
     sid = current_site_id() or 1
     since = datetime.now(timezone(timedelta(hours=8))) - timedelta(days=days)
+
+    if group_by == "kind":
+        key_expr = "coalesce(nullif(g.kind, ''), '_other')"
+        label_expr = key_expr
+        join_sql = ""
+    elif group_by == "model":
+        # provider 可能为空（旧记录没写），直接拼会出现 /Kwai-Kolors/Kolors 这种前缀斜线
+        key_expr = "coalesce(nullif(g.provider || CASE WHEN g.provider <> '' THEN '/' ELSE '' END || g.model, ''), '_other')"
+        label_expr = key_expr
+        join_sql = ""
+    elif group_by == "user":
+        key_expr = "coalesce(g.created_by::text, '0')"
+        label_expr = "coalesce(nullif(u.nickname, ''), nullif(u.username, ''), '系统/未登录')"
+        join_sql = "LEFT JOIN auth_users u ON u.id = g.created_by"
+    else:  # app：兼容旧调用；app_key 实际无写入，只会得到 _other
+        key_expr = "coalesce(g.params->>'app_key', '_other')"
+        label_expr = key_expr
+        join_sql = ""
+
     rows = (
         await db.execute(
             _text(
-                """
-                SELECT coalesce(params->>'app_key', '_other') AS app_key,
+                f"""
+                SELECT {key_expr} AS gkey,
+                       {label_expr} AS glabel,
                        count(*) AS calls,
-                       coalesce(sum(tokens_in + tokens_out), 0) AS tokens,
-                       coalesce(sum(cost), 0) AS cost,
-                       coalesce(avg(latency_ms), 0) AS avg_latency_ms,
-                       to_char(created_at, 'YYYY-MM-DD') AS day
-                  FROM cms_ai_generations
-                 WHERE site_id = :sid AND status = 'ok'
-                   AND created_at >= :since
-                 GROUP BY 1, 6 ORDER BY app_key, day
+                       coalesce(sum(g.tokens_in), 0) AS tokens_in,
+                       coalesce(sum(g.tokens_out), 0) AS tokens_out,
+                       coalesce(sum(g.tokens_cache), 0) AS tokens_cache,
+                       coalesce(sum(g.cost), 0) AS cost,
+                       coalesce(sum(g.latency_ms), 0) AS latency_sum,
+                       to_char(g.created_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD') AS day
+                  FROM cms_ai_generations g
+                  {join_sql}
+                 WHERE g.site_id = :sid AND g.status = 'ok'
+                   AND g.created_at >= :since
+                 GROUP BY 1, 2, 9 ORDER BY 1, 9
                 """
             ),
             {"sid": sid, "since": since},
@@ -1221,20 +1259,55 @@ async def ai_usage_apps(
         key = r[0]
         a = apps.setdefault(
             key,
-            {"app_key": key, "calls": 0, "tokens": 0, "cost": 0.0, "avg_latency_ms": 0, "trend": {}},
+            {
+                "key": key,
+                "label": r[1],
+                "app_key": key,  # 兼容旧前端字段
+                "calls": 0,
+                "tokens": 0,
+                "tokens_in": 0,
+                "tokens_out": 0,
+                "tokens_cache": 0,
+                "cost": 0.0,
+                "latency_sum": 0,
+                "avg_latency_ms": 0,
+                "trend": {},
+            },
         )
-        a["calls"] += int(r[1])
-        a["tokens"] += int(r[2])
-        a["cost"] += float(r[3] or 0)
-        a["avg_latency_ms"] = max(a["avg_latency_ms"], int(r[4] or 0))
-        a["trend"][r[5]] = int(r[1])
+        a["calls"] += int(r[2])
+        a["tokens_in"] += int(r[3])
+        a["tokens_out"] += int(r[4])
+        a["tokens_cache"] += int(r[5])
+        a["cost"] += float(r[6] or 0)
+        a["latency_sum"] += int(r[7] or 0)
+        a["tokens"] = a["tokens_in"] + a["tokens_out"]
+        a["trend"][r[8]] = int(r[2])
+
+    result: list[dict[str, Any]] = []
+    for a in apps.values():
+        calls = a["calls"]
+        # 旧版用 max(每日均值)：只要某天有一次慢调用，整行延迟就被顶上去。
+        # 这里按调用数加权，sum(latency_ms)/count(*) 才是真实平均。
+        a["avg_latency_ms"] = int(a["latency_sum"] / calls) if calls else 0
+        del a["latency_sum"]
+        if group_by == "kind":
+            a["drill"] = {"kind": a["key"]}
+        elif group_by == "model":
+            _, _, model = a["key"].partition("/")
+            a["drill"] = {"model": model}
+        elif group_by == "user":
+            a["drill"] = {"no_user": True} if a["key"] == "0" else {"created_by": int(a["key"])}
+        else:
+            a["drill"] = None
+        result.append(a)
 
     return {
         "days": days,
-        "total_apps": len(apps),
-        "apps": list(apps.values()),
+        "group_by": group_by,
+        "total_apps": len(result),
+        "apps": result,
+        "rows": result,
     }
-
 
 # ---------------------------------------------------------------------------
 # 调用台账：按人 / 模型 / 类型 / 耗时筛选，回答「这次 AI 调用是谁、用哪个模型、
@@ -1264,6 +1337,7 @@ def _gen_out(row: CmsAiGeneration) -> dict[str, Any]:
 async def ai_generations(
     days: int = Query(default=30, ge=1, le=365),
     created_by: int | None = Query(default=None),
+    no_user: bool = Query(default=False),
     model: str | None = Query(default=None),
     kind: str | None = Query(default=None),
     gen_status: str | None = Query(default=None, alias="status"),
@@ -1278,6 +1352,8 @@ async def ai_generations(
     conds: list[Any] = [CmsAiGeneration.created_at >= since]
     if created_by is not None:
         conds.append(CmsAiGeneration.created_by == created_by)
+    if no_user:
+        conds.append(CmsAiGeneration.created_by.is_(None))
     if model:
         conds.append(CmsAiGeneration.model == model)
     if kind:

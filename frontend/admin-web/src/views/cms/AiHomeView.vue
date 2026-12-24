@@ -131,7 +131,16 @@ async function rebuildVectors() {
   vectorBusy.value = true
   vectorMsg.value = ''
   try {
-    const { data: r } = await api.post('/api/v1/cms/ai/vectors/rebuild', { limit: 50 })
+    // 50 条逐条调嵌入 API 常需 20~40s，全局 15s 超时会误判失败并诱发重复提交
+    const { data: r } = await api.post(
+      '/api/v1/cms/ai/vectors/rebuild',
+      { limit: 50 },
+      { timeout: 120_000 },
+    )
+    if (r?.busy) {
+      vectorMsg.value = '已有补建任务在运行，请稍候再点'
+      return
+    }
     const processed = Number(r?.processed ?? 0)
     const scanned = Number(r?.scanned ?? 0)
     const created = Number(r?.created ?? 0)
