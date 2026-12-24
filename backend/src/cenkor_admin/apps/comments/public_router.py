@@ -87,6 +87,7 @@ async def _create_comment(
         parent_id = None
 
     obj = Comment(
+        site_id=current_site_id() or 1,
         content_type_key=content_type_key,
         object_id=object_id,
         parent_id=parent_id,
