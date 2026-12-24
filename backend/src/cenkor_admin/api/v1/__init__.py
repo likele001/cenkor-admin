@@ -20,6 +20,7 @@ from cenkor_admin.apps.cms.ads_public_router import router as ads_public_router
 from cenkor_admin.apps.cms.ads_router import router as ads_router
 from cenkor_admin.apps.cms.ai.router import router as cms_ai_router
 from cenkor_admin.apps.cms.content_engine_router import router as content_engine_router
+from cenkor_admin.apps.cms.entry_links_router import router as cms_entry_links_router
 from cenkor_admin.apps.cms.home_blocks_router import router as cms_home_blocks_router
 from cenkor_admin.apps.cms.mcp.router import router as cms_mcp_router
 from cenkor_admin.apps.cms.product_ai_router import router as cms_product_ai_router
@@ -136,6 +137,11 @@ api_v1_router.include_router(
     dependencies=[Depends(get_current_user)],
 )
 
+# 正文内链管理（统计 / 列表 / 删除 / 补建）
+api_v1_router.include_router(
+    cms_entry_links_router, prefix="/cms", tags=["cms-entry-links"],
+    dependencies=[Depends(get_current_user), Depends(cms_permission_guard)],
+)
 # 旧 CMS 路由（优先注册，避免被 V2 覆盖）
 api_v1_router.include_router(
     cms_router, prefix="/cms", tags=["cms"],

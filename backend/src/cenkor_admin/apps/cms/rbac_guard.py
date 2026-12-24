@@ -171,6 +171,8 @@ _PERM_RULES: tuple[tuple[str, str | None, str | None], ...] = (
     # 读侧给 None —— 审核日志走 /entries/{id}/review-log，由 /entries 规则接管。
     ("/entries/{entry_id}/review", None, "cms:entry:review"),
     ("/entries", "cms:entries:read", "cms:entries:write"),
+    # 正文内链是条目正文的一部分，按条目权限管
+    ("/entry-links", "cms:entries:read", "cms:entries:write"),
     # 搜索是条目的读视图，不单开权限码（多一个码就多一处要配）
     ("/search", "cms:entries:read", None),
     # ---------------- 旧三条线 ----------------

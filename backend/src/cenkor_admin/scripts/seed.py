@@ -101,6 +101,7 @@ DEFAULT_MENUS = [
     ("cms:languages", "cms", "语言管理", "languages", "/cms/languages", 49),
     ("cms:categories", "cms", "分类管理", "folder-tree", "/cms/categories", 50),
     ("cms:tags", "cms", "标签管理", "tags", "/cms/tags", 51),
+    ("cms:entry-links", "cms", "内链管理", "link", "/cms/entry-links", 51),
     ("cms:entries", "cms", "通用内容", "file-stack", "/cms/entries", 52),
     ("cms:templates", "cms", "模板预览", "layout-template", "/cms/templates", 53),
     ("cms:theme-market", "cms", "模板市场", "store", "/cms/theme-market", 54),

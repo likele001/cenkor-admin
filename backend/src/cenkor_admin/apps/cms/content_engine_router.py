@@ -781,21 +781,30 @@ async def reorder_categories(
 async def list_tags(
     db: AsyncSession = Depends(get_db),
     content_type_key: str | None = Query(None),
+    site_id: int | None = Query(None),
     search: str | None = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
 ):
+    # 标签管理需要跨站查看全量标签（默认不过滤 site_id），否则 site_scope
+    # 会把列表锁死在当前 host 对应的单个站点，看起来「标签不完整」。
+    from cenkor_admin.core.site_scope import site_scope_bypass
+
     conds = []
+    if site_id:
+        conds.append(models.Tag.site_id == site_id)
     if content_type_key:
-        ct = (await db.execute(
-            select(models.ContentType).where(models.ContentType.key == content_type_key)
-        )).scalar_one_or_none()
+        with site_scope_bypass():
+            ct = (await db.execute(
+                select(models.ContentType).where(models.ContentType.key == content_type_key)
+            )).scalar_one_or_none()
         if ct:
             conds.append(models.Tag.content_type_id == ct.id)
     if search:
         conds.append(models.Tag.name.ilike(f"%{search}%"))
     stmt = select(models.Tag).where(*conds).order_by(models.Tag.name)
-    data = await paginate(db, stmt, page=page, page_size=page_size)
+    with site_scope_bypass():
+        data = await paginate(db, stmt, page=page, page_size=page_size)
     return {
         "items": [_tag_to_dict(t) for t in data["items"]],
         "total": data["total"],

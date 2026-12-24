@@ -116,6 +116,8 @@ MANIFEST = AppManifest(
                 {"key": "cms:languages", "title": "语言管理", "path": "/cms/languages", "sort": 49},
                 {"key": "cms:categories", "title": "分类管理", "path": "/cms/categories", "sort": 50},
                 {"key": "cms:tags", "title": "标签管理", "path": "/cms/tags", "sort": 51},
+                {"key": "cms:entry-links", "title": "内链管理", "icon": "link",
+                 "path": "/cms/entry-links", "sort": 51},
                 {"key": "cms:entries", "title": "通用内容", "path": "/cms/entries", "sort": 52},
                 {"key": "cms:templates", "title": "模板预览", "path": "/cms/templates", "sort": 53},
                 {"key": "cms:theme-market", "title": "模板市场", "path": "/cms/theme-market", "sort": 54},

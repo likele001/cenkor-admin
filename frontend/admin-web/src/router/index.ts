@@ -72,6 +72,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'cms/content-types/:id/fields', name: 'cms-content-type-fields', component: FieldDefinitionsView, meta: { permission: 'cms:field_definitions:read' } },
       { path: 'cms/categories', name: 'cms-categories', component: CategoriesView, meta: { permission: 'cms:categories:read' } },
       { path: 'cms/tags', name: 'cms-tags', component: TagsView, meta: { permission: 'cms:tags:read' } },
+      { path: 'cms/entry-links', name: 'cms-entry-links', component: () => import('@/views/cms/EntryLinksView.vue'), meta: { permission: 'cms:entries:read' } },
       // CMS - 通用内容
       { path: 'cms/entries', name: 'cms-entries', component: EntryListView, meta: { permission: 'cms:entries:read' } },
       { path: 'cms/entries/new', name: 'cms-entry-new', component: EntryEditView, meta: { permission: 'cms:entries:write' } },
